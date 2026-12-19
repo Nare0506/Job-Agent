@@ -49,22 +49,97 @@ class FitScore(BaseModel):
     missing_qualifications: list[str]
 
 
-class ExperienceEntry(BaseModel):
-    title: str
-    company: str
-    location: str
-    dates: str
+class SkillGroup(BaseModel):
+    category: str = Field(description="Skill category, e.g. 'Cloud Platforms'")
+    items: list[str] = Field(description="Skills in this category, most relevant to the job first")
+
+
+class BulletGroup(BaseModel):
+    heading: str = Field(description="Project heading exactly as in the master resume, or '' if the role has none")
     bullets: list[str]
 
 
+class RoleRewrite(BaseModel):
+    role_id: int = Field(description="The id of the role from <roles>")
+    header: str = Field(description="The role's header line, copied exactly from the master resume")
+    groups: list[BulletGroup]
+
+
 class TailoredApplication(BaseModel):
-    summary: str = Field(description="2-3 sentence professional summary aimed at this job")
-    skills: list[str] = Field(description="Most relevant skills first, only ones in the master resume")
-    experience: list[ExperienceEntry]
+    summary: str = Field(description="Professional summary aimed at this job, 3-5 sentences")
+    skills: list[SkillGroup] = Field(description="Tech stack by category, only skills in the master resume")
+    experience: list[RoleRewrite]
     education: list[str]
-    projects: list[str]
+    projects: list[str] = Field(description="Standalone PROJECTS section bullets, if the master resume has one")
     certifications: list[str]
     cover_letter: str = Field(description="Cover letter body, 150-250 words, paragraphs separated by blank lines")
+
+
+# --------------------------------------------------------------------------------------
+# Roles in the master resume (kept exactly as written; only their bullet points change)
+# --------------------------------------------------------------------------------------
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}"
+_DATE_RANGE = re.compile(rf"{_MONTH}\s*[-\u2013\u2014to]+\s*(?:present|current|now|{_MONTH})", re.IGNORECASE)
+_SECTION = re.compile(r"^[A-Z][A-Z &/]+$")
+
+
+class MasterRole(BaseModel):
+    header: list[str]               # 1 or 2 lines, rendered exactly as written
+    groups: list[BulletGroup]       # project headings (may be '') with the master bullets
+
+
+def parse_master_roles(master_text: str) -> list[MasterRole]:
+    """
+    Read the EXPERIENCE section of a plain-text resume. Supports both
+        Company - Title                       Title | Company | Location | Jan 2022 - Present
+        Sep 2024 - Present | Location         - bullet
+        Project heading (optional)
+        - bullet
+    Returns [] if the section can't be read (then the model's headers are used as-is).
+    """
+    lines = [l.rstrip() for l in master_text.splitlines()]
+    try:
+        start = next(i for i, l in enumerate(lines) if l.strip().upper() in {"EXPERIENCE", "PROFESSIONAL EXPERIENCE", "WORK EXPERIENCE"})
+    except StopIteration:
+        return []
+    body: list[str] = []
+    for l in lines[start + 1:]:
+        if _SECTION.match(l.strip()) and len(l.strip()) > 3 and not l.strip().startswith("-"):
+            break
+        body.append(l)
+
+    roles: list[MasterRole] = []
+    rows = [l.strip() for l in body if l.strip()]
+    i = 0
+    while i < len(rows):
+        line = rows[i]
+        nxt = rows[i + 1] if i + 1 < len(rows) else ""
+        is_bullet = line.startswith(("-", "\u2022", "*"))
+        if not is_bullet and _DATE_RANGE.search(line):           # one-line header with dates
+            roles.append(MasterRole(header=[line], groups=[BulletGroup(heading="", bullets=[])]))
+        elif not is_bullet and _DATE_RANGE.match(nxt):            # header line + dates line
+            roles.append(MasterRole(header=[line, nxt], groups=[BulletGroup(heading="", bullets=[])]))
+            i += 1
+        elif roles and is_bullet:
+            roles[-1].groups[-1].bullets.append(line.lstrip("-\u2022* ").strip())
+        elif roles:                                                # project heading inside a role
+            groups = roles[-1].groups
+            if not groups[-1].bullets and not groups[-1].heading:
+                groups[-1].heading = line
+            else:
+                groups.append(BulletGroup(heading=line, bullets=[]))
+        i += 1
+    for r in roles:
+        r.groups = [g for g in r.groups if g.bullets or g.heading]
+    return [r for r in roles if any(g.bullets for g in r.groups)]
+
+
+def _roles_block(roles: list[MasterRole]) -> str:
+    out = []
+    for n, r in enumerate(roles):
+        heads = [g.heading for g in r.groups if g.heading]
+        out.append(f"role_id {n}: {r.header[0]}" + (f"  (project headings, in order: {heads})" if heads else ""))
+    return "<roles>\n" + "\n".join(out) + "\n</roles>\n"
 
 
 # --------------------------------------------------------------------------------------
@@ -91,6 +166,9 @@ class Tailor:
         self.client = anthropic.Anthropic()
         self.model = model
         self.master_resume = master_resume
+        self.roles = parse_master_roles(master_resume)
+        if not self.roles:
+            logger.warning("Could not read the roles in the EXPERIENCE section; role headers come from the model")
 
     def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int):
         """One structured-output request with refusal handling."""
@@ -138,42 +216,68 @@ class Tailor:
             "appear in the master resume. You may reorder, select, rephrase and emphasise existing "
             "facts using the job's vocabulary where it is truthful, but you must not add new tools, "
             "numbers, responsibilities or achievements. If the job asks for something the candidate "
-            "lacks, leave it out; do not imply it. Keep every experience entry's company, title and "
-            "dates exactly as written in the master resume. 3-5 bullets per role, most relevant first. "
+            "lacks, leave it out; do not imply it.\n"
+            "WHAT YOU MAY CHANGE: only (1) the professional summary, (2) the tech stack / skills section "
+            "(choose and order categories and skills so the job's stack comes first) and (3) the bullet "
+            "points under each role's projects. WHAT YOU MUST NOT CHANGE: the roles themselves. Return "
+            "every role listed in <roles>, in the same order, with its header copied exactly, and the "
+            "same project headings in the same order. Keep roughly the same number of bullets per "
+            "project as the master resume, most relevant to this job first. Education and "
+            "certifications are copied exactly from the master resume.\n"
             "The cover letter must be specific to the company and role, confident, under 250 words, "
             "with no placeholders, no greeting line and no signature (they are added separately)."
         )
-        prompt = _job_block(job) + f"\nTailor the resume and write the cover letter for {candidate_name}."
+        prompt = (_job_block(job) + _roles_block(self.roles)
+                  + f"\nTailor the resume and write the cover letter for {candidate_name}.")
         result = self._parse(
-            system=system, prompt=prompt, schema=TailoredApplication, effort="medium", max_tokens=16000
+            system=system, prompt=prompt, schema=TailoredApplication, effort="medium", max_tokens=20000
         )
-        return self._enforce_no_fabrication(result)
+        return self._lock_roles(self._enforce_no_fabrication(result))
+
+    def _lock_roles(self, app: TailoredApplication) -> TailoredApplication:
+        """Put back every role exactly as in the master resume; only the bullets may differ."""
+        if not self.roles:
+            return app
+        by_id = {r.role_id: r for r in app.experience}
+        locked: list[RoleRewrite] = []
+        for n, master in enumerate(self.roles):
+            rewrite = by_id.get(n)
+            got = {_norm_loose(g.heading): g for g in (rewrite.groups if rewrite else [])}
+            groups = []
+            for gi, mg in enumerate(master.groups):
+                g = got.get(_norm_loose(mg.heading))
+                if g is None and rewrite and len(rewrite.groups) == len(master.groups):
+                    g = rewrite.groups[gi]
+                bullets = [b.strip() for b in (g.bullets if g else []) if b.strip()] or mg.bullets
+                groups.append(BulletGroup(heading=mg.heading, bullets=bullets))
+            locked.append(RoleRewrite(role_id=n, header="\n".join(master.header), groups=groups))
+        app.experience = locked
+        return app
 
     def _enforce_no_fabrication(self, app: TailoredApplication) -> TailoredApplication:
         """Deterministic safety net on top of the prompt rules."""
         master = _norm(self.master_resume)
         master_words = set(master.split())
 
-        kept_skills: list[str] = []
         dropped_tokens: list[str] = []
-        for skill in app.skills:
-            # Grouped entries like "AWS (EC2, S3, IAM)" or "Ansible / AAP" are checked one
-            # token at a time, so a group survives as long as its parts are in the resume.
-            tokens = _skill_tokens(skill)
-            found = [t for t in tokens if _token_in_resume(t, master, master_words)]
-            dropped_tokens += [t for t in tokens if t not in found]
-            if not tokens or len(found) == len(tokens):
-                kept_skills.append(skill)          # everything checks out: keep the original wording
-            elif found:
-                kept_skills.append(", ".join(found))  # keep only the verified parts
+        kept_groups: list[SkillGroup] = []
+        for group in app.skills:
+            kept_skills: list[str] = []
+            for skill in group.items:
+                # Grouped entries like "AWS (EC2, S3, IAM)" or "Ansible / AAP" are checked one
+                # token at a time, so a group survives as long as its parts are in the resume.
+                tokens = _skill_tokens(skill)
+                found = [t for t in tokens if _token_in_resume(t, master, master_words)]
+                dropped_tokens += [t for t in tokens if t not in found]
+                if not tokens or len(found) == len(tokens):
+                    kept_skills.append(skill)          # everything checks out: keep the original wording
+                elif found:
+                    kept_skills.append(", ".join(found))  # keep only the verified parts
+            if kept_skills:
+                kept_groups.append(SkillGroup(category=group.category, items=kept_skills))
         if dropped_tokens:
             logger.warning("Dropped skills not found in master resume: %s", sorted(set(dropped_tokens)))
-        app.skills = kept_skills
-
-        kept_exp = [e for e in app.experience if _norm_loose(e.company) in _norm_loose(self.master_resume)]
-        if len(kept_exp) != len(app.experience):
-            logger.warning("Dropped experience entries whose company is not in the master resume")
-        app.experience = kept_exp
+        app.skills = kept_groups
         return app
 
 
@@ -262,14 +366,22 @@ def render_resume_pdf(app: TailoredApplication, profile: dict, path: Path) -> Pa
     story = _header(profile, st)
     story += [Paragraph("SUMMARY", st["h2"]), Paragraph(escape(app.summary), st["body"])]
     if app.skills:
-        story += [Paragraph("SKILLS", st["h2"]), Paragraph(escape(" · ".join(app.skills)), st["body"])]
+        story.append(Paragraph("TECHNICAL SKILLS", st["h2"]))
+        story += [Paragraph(f"<b>{escape(g.category)}:</b> {escape(', '.join(g.items))}", st["body"])
+                  for g in app.skills]
     if app.experience:
         story.append(Paragraph("EXPERIENCE", st["h2"]))
         for e in app.experience:
-            story.append(Paragraph(
-                f"<b>{escape(e.title)}</b> — {escape(e.company)}"
-                f"<font color='#555555'>  |  {escape(e.location)}  |  {escape(e.dates)}</font>", st["role"]))
-            story.append(_bullets(e.bullets, st))
+            head = [h for h in e.header.split("\n") if h.strip()] or [""]
+            line = f"<b>{escape(head[0])}</b>"
+            if len(head) > 1:
+                line += f"<br/><font color='#555555'>{escape(' '.join(head[1:]))}</font>"
+            story.append(Paragraph(line, st["role"]))
+            for g in e.groups:
+                if g.heading:
+                    story.append(Paragraph(f"<i>{escape(g.heading)}</i>", st["body"]))
+                if g.bullets:
+                    story.append(_bullets(g.bullets, st))
     for title, items in (("PROJECTS", app.projects), ("EDUCATION", app.education),
                          ("CERTIFICATIONS", app.certifications)):
         if items:
@@ -292,3 +404,18 @@ def render_cover_letter_pdf(app: TailoredApplication, job: Job, profile: dict, p
 
 def safe_filename(*parts: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", "_".join(parts)).strip("_")[:80]
+
+
+def resume_file_names(profile: dict, config: dict | None = None) -> tuple[str, str]:
+    """
+    The plain file names employers see, the same for every job: e.g.
+    'Narendhar_Reddy_Resume.pdf' and 'Narendhar_Reddy_Cover_Letter.pdf'. Each job's copy goes in
+    its own folder under output/, so the name never has the company or job title in it.
+    Override with "output": {"resume_file_name": ..., "cover_letter_file_name": ...} in config.json.
+    """
+    out = (config or {}).get("output", {}) or {}
+    name = safe_filename(profile["personal"].get("full_name", "")) or "Resume"
+    resume = str(out.get("resume_file_name") or f"{name}_Resume.pdf")
+    cover = str(out.get("cover_letter_file_name") or f"{name}_Cover_Letter.pdf")
+    fix = lambda n: n if n.lower().endswith(".pdf") else n + ".pdf"
+    return fix(resume), fix(cover)

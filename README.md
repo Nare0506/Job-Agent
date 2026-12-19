@@ -2,8 +2,9 @@
 
 Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with Claude,
 tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
-the application in a visible browser with `browser-use`, **pausing for your terminal
-approval before Submit**. Every job is logged to `applications_log.csv`.
+the application in a visible browser with `browser-use`. Run it by hand and it **pauses for
+your approval before Submit**, or let it run by itself every day at 4:00 and 10:00 AM Eastern
+(see [Daily unattended runs](#daily-unattended-runs)). Every job is logged to `applications_log.csv`.
 
 ## Folder structure
 
@@ -12,7 +13,9 @@ job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── tailor.py                # Claude scoring/tailoring + reportlab PDF rendering
-├── applier.py               # browser-use agent with the human approval gate
+├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
+├── answers.py               # Decides answers to application questions; reads emailed codes
+├── scheduler.py             # Daily unattended runs (launchd on macOS)
 ├── portals.py               # Log in to job sites once, then sync your submitted applications
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
@@ -23,8 +26,12 @@ job-agent/
 ├── requirements.txt
 ├── .env.example             # Copy to .env and add ANTHROPIC_API_KEY
 ├── .gitignore
-├── output/                  # Generated PDFs (created automatically)
-├── applications_log.csv     # Created on first run
+├── output/                  # One folder per job with Your_Name_Resume.pdf + Your_Name_Cover_Letter.pdf
+├── applications_log.csv     # Every job, created on first run
+├── runs_log.csv             # One row per run: how many were submitted, need you, ... (git-ignored)
+├── answers_log.csv          # Every question the agent answered, per application (git-ignored)
+├── saved_answers.json       # Answers reused across applications; edit to correct one (git-ignored)
+├── logs/                    # Output of the scheduled runs (git-ignored)
 ├── browser_profile/         # Your job site logins (git-ignored, created by portals.py login)
 └── portal_applications.csv  # Applications synced from the job sites (git-ignored)
 ```
@@ -69,12 +76,99 @@ python main.py                # full run; asks before opening a browser for each
 python main.py --max-apps 2   # cap applications per run
 python main.py --yes          # skip the per-job prompt (the Submit approval gate stays on)
 python main.py --hours-old 72 # search further back than config.json this run
+python main.py --auto         # unattended: answers questions and submits by itself
+python main.py --report       # how many applications were submitted
 ```
 
 When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check the browser
 window, fix anything, solve any CAPTCHA, then type `y` to submit or anything else to abort.
-If the agent hits a login wall (e.g. LinkedIn Easy Apply) or an unknown question, it shows
-`THE BROWSER AGENT NEEDS YOU`: log in in the browser window or type the answer.
+If the agent hits a login wall (e.g. LinkedIn Easy Apply) or a CAPTCHA, it shows
+`THE BROWSER AGENT NEEDS YOU`: act in the browser window, then type `done`. Questions on the
+form are answered by the agent itself (see below).
+
+## What the tailored resume changes
+
+Only three things change per job: the **professional summary**, the **technical skills**
+(tech stack, grouped by category with the job's stack first) and the **bullet points under
+each role's projects**. The roles themselves never change: every role from your master
+resume is kept, in order, with its company, title, dates and project headings exactly as
+written (the code puts them back even if the model changes them). Nothing is invented: skills
+not in your master resume are dropped.
+
+The files have the same plain names for every job, e.g. `Narendhar_Reddy_Dandala_Resume.pdf`
+and `Narendhar_Reddy_Dandala_Cover_Letter.pdf`, inside a folder per job
+(`output/2026-12-19_Acme_DevOps_Engineer/`), so employers never see a company name in the file
+name. To pick other names, set `"output": {"resume_file_name": "...", "cover_letter_file_name": "..."}`
+in `config.json`.
+
+## How the agent answers application questions
+
+Fields your `candidate_profile.json` covers (name, contact, work authorization, sponsorship,
+salary, demographics, `standard_answers`) are filled from it. For every other question
+(years with a skill, yes/no screening questions, dropdowns, "Why do you want to work here?")
+the agent calls `answers.py`, which decides with Claude from your profile, your master resume
+and the job, under strict rules: truthful only, legal and eligibility answers come only from
+the profile, "Do you have experience with X?" is Yes only if your resume shows X, and years
+with a skill are counted from the dates of the roles that mention it.
+
+* Every question and answer is written to `answers_log.csv` (company, job, question, answer,
+  confidence, why). Check it after the first few runs.
+* Answers that fit any company are saved in `saved_answers.json` and reused, so every
+  application answers the same way. Edit an answer there to correct it for all later runs.
+* Add facts to `candidate_profile.json` (e.g. `preferences.salary_number`,
+  `preferences.willing_to_travel`, `standard_answers`) to steer answers.
+
+**Emailed verification codes.** Greenhouse and some other sites email a security code before
+the application goes through. Add these to `.env` and the agent reads the code from your inbox
+(read-only, only emails that arrived during the application):
+
+```
+EMAIL_IMAP_HOST=imap.gmail.com
+EMAIL_IMAP_USER=you@gmail.com
+EMAIL_IMAP_PASSWORD=your-16-character-app-password
+```
+
+For Gmail, turn on 2-Step Verification and create an app password at
+https://myaccount.google.com/apppasswords. Without these, interactive runs ask you for the
+code and unattended runs log the job as `BLOCKED`.
+
+## Daily unattended runs
+
+```bash
+python scheduler.py install    # once; prints the pmset command below
+python scheduler.py status     # next run times and how the last runs went
+python main.py --report        # how many applications were submitted, today and per day
+python scheduler.py run-now    # an unattended run right now
+python scheduler.py uninstall  # stop
+```
+
+The schedule runs `python main.py --auto` at **04:00 and 10:00 US Eastern time**
+(`America/New_York`, so it follows Eastern daylight saving time). In `--auto` mode nobody
+needs to be at the keyboard: there is no per-job prompt, the agent answers every question
+itself, and it submits without waiting for approval. Anything only a person can do (a login
+wall, a CAPTCHA, a site that makes you create an account) ends that application as `BLOCKED`
+or `LOGIN_REQUIRED`, and the run moves on to the next job. `python main.py --report` lists
+those under "Need you today" with their links, so you can finish them by hand.
+
+**No duplicates.** Each run skips every job an earlier run already handled, matched by the
+listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),
+plus anything in `portal_applications.csv`. So the 10:00 run applies only to jobs that weren't
+there at 04:00. If a site says you already applied, the job is logged as `ALREADY_APPLIED`.
+
+**Counting submissions.** After every run a row goes into `runs_log.csv` (submitted, need
+you, new jobs, already seen, errors, which jobs were submitted), the Mac shows a notification
+like "3 submitted, 1 need you", and the dashboard's **Daily runs** box shows "Submitted today"
+and the latest runs.
+
+**Keep the Mac ready.** It must be on, plugged in and logged in to your user account at those
+times (a locked screen is fine; the browser window still opens). To wake it from sleep 5
+minutes before the first run, run the `sudo pmset repeat wakeorpoweron ...` command that
+`install` prints. If the Mac was asleep, a missed run starts when it wakes, up to
+`catch_up_hours` (4) late. Log in to the job sites with `python portals.py login` beforehand
+and log in again when the dashboard says a site's login expired.
+
+Settings in `config.json` under `"schedule"`: `timezone`, `times`, `catch_up_hours`, and
+`max_applications_per_run` (10; the cap for each unattended run).
 
 ## Dashboard
 
@@ -176,8 +270,8 @@ remaining jobs are not logged, so they're tried again once you fix it.
 
 ## Log statuses
 
-`SUBMITTED`, `NOT_SUBMITTED`, `APPROVED_UNCONFIRMED` (you approved but no confirmation page
-was seen; check by hand), `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
+`SUBMITTED`, `NOT_SUBMITTED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
+was seen; check by hand), `ALREADY_APPLIED`, `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
 `SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
 happen; means the model broke the rule).
 

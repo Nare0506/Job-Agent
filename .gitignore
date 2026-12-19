@@ -25,3 +25,11 @@ portal_sync_state.json
 # Jobs whose browser never opened, retried on the next run
 pending_applications.json
 applications_log.tmp
+
+# Unattended runs: decided answers, run history, schedule state and logs
+saved_answers.json
+answers_log.csv
+runs_log.csv
+schedule_state.json
+schedule.lock
+logs/

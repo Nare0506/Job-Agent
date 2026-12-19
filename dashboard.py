@@ -114,6 +114,18 @@ def _existing_pdf(name: str) -> str:
     return name if name and (OUTPUT_DIR / name).is_file() else ""
 
 
+def _cover_for(resume: str) -> str:
+    """Older rows: X_Resume.pdf -> X_CoverLetter.pdf. Newer rows: the other PDF in the job's folder."""
+    if "/" in resume:
+        folder = (OUTPUT_DIR / resume).parent
+        if folder.is_dir():
+            others = sorted(p for p in folder.glob("*.pdf") if p.name != Path(resume).name)
+            if others:
+                return others[0].relative_to(OUTPUT_DIR).as_posix()
+        return ""
+    return resume[: -len("_Resume.pdf")] + "_CoverLetter.pdf" if resume.endswith("_Resume.pdf") else ""
+
+
 def load_jobs() -> list[dict]:
     if not LOG_PATH.exists():
         return []
@@ -130,7 +142,7 @@ def load_jobs() -> list[dict]:
             resume = pdf
             if not resume and last_name:
                 resume = f"{_safe_filename(last_name, row.get('Company', ''), row.get('Title', ''))}_Resume.pdf"
-            cover = resume[: -len("_Resume.pdf")] + "_CoverLetter.pdf" if resume.endswith("_Resume.pdf") else ""
+            cover = _cover_for(resume)
 
             score_raw = (row.get("Match Score") or "").strip()
             try:
@@ -296,6 +308,26 @@ def api_jobs():
     return jsonify(load_jobs())
 
 
+RUNS_PATH = BASE_DIR / "runs_log.csv"
+
+
+@app.get("/api/runs")
+def api_runs():
+    """Submitted-today count (from applications_log.csv) and the latest runs (runs_log.csv)."""
+    today = time.strftime("%Y-%m-%d")
+    submitted_today = 0
+    if LOG_PATH.exists():
+        with LOG_PATH.open(newline="", encoding="utf-8") as f:
+            submitted_today = sum(1 for r in csv.DictReader(f)
+                                  if (r.get("Date") or "").startswith(today)
+                                  and (r.get("Status") or "").upper() in {"SUBMITTED", "APPROVED_UNCONFIRMED"})
+    runs = []
+    if RUNS_PATH.exists():
+        with RUNS_PATH.open(newline="", encoding="utf-8") as f:
+            runs = list(csv.DictReader(f))[-15:][::-1]
+    return jsonify({"submitted_today": submitted_today, "runs": runs})
+
+
 @app.get("/api/portal-apps")
 def api_portal_apps():
     return jsonify({"apps": load_portal_apps(), "state": load_portal_state(), "portals": PORTAL_NAMES})
@@ -366,6 +398,8 @@ def api_run_start():
     hours_old = int(body.get("hours_old") or 0)
     if hours_old > 0:
         cmd += ["--hours-old", str(hours_old)]
+    if body.get("auto") and not body.get("dry_run"):
+        cmd += ["--auto", "--label", "dashboard"]
     if body.get("yes"):
         cmd.append("--yes")  # skips only the per-job prompt; the Submit gate always stays on
     if body.get("verbose"):

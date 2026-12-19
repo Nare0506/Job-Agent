@@ -25,7 +25,10 @@
     "desired_salary": "Negotiable",
     "notice_period": "2 weeks",
     "earliest_start_date": "Immediately",
-    "remote_preference": "Hybrid or Remote"
+    "remote_preference": "Hybrid or Remote",
+    "salary_number": "150000",
+    "willing_to_travel": "Up to 25%",
+    "on_call": "Yes"
   },
   "education": {
     "highest_degree": "Bachelor's",
@@ -42,11 +45,14 @@
     "pronouns": ""
   },
   "standard_answers": {
-    "_comment": "Answers for common screening questions. The browser agent uses these verbatim and never invents others.",
+    "_comment": "Answers for common screening questions. The agent uses these first; anything else is decided by answers.py from this profile and your master resume, and saved to saved_answers.json.",
     "years_of_experience": "8",
     "how_did_you_hear": "Job board",
     "previously_employed_here": "No",
     "over_18": "Yes",
-    "background_check_consent": "Yes"
+    "background_check_consent": "Yes",
+    "criminal_record": "No",
+    "relatives_at_company": "No",
+    "non_compete": "No"
   }
 }

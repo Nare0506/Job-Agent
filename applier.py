@@ -10,9 +10,17 @@ The browser agent (Claude driving Chromium through browser-use) gets two custom 
         waits, the browser window stays open so you can review every field, fix anything
         by hand and solve CAPTCHAs. Type "y" to let the agent click Submit, anything else
         to abort. Nothing is submitted without a "y".
-  * ask_human(question)               - for login walls, CAPTCHAs that appear mid-form,
-        or screening questions not covered by candidate_profile.json. The agent never
-        guesses answers; it asks you.
+  * answer_question(question, options) - screening questions not covered directly by
+        candidate_profile.json are decided by answers.py from your profile and master resume
+        (truthfully), reusing saved_answers.json, and logged to answers_log.csv.
+  * get_email_verification_code()      - reads the code a site emails you before Submit
+        (Greenhouse does this), when IMAP is set up in .env.
+  * ask_human(question)               - login walls and CAPTCHAs (interactive runs only).
+
+Auto mode (python main.py --auto, used by the daily schedule) runs with nobody at the
+keyboard: request_submit_approval approves by itself, every question is decided by
+answer_question, and anything only a person can do (log in, solve a CAPTCHA) ends that
+application as BLOCKED / LOGIN_REQUIRED so the run moves on to the next job.
 
 The approval decision is recorded in Python (not just in the model's memory), and the
 final status is reconciled against it: if the agent ever reports "submitted" without an
@@ -23,12 +31,14 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from browser_use import Agent, Browser, ChatAnthropic, Tools
 from pydantic import BaseModel
 
+from answers import AnswerDesk, email_configured, fetch_verification_code
 from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
 from scraper import Job
 
@@ -53,8 +63,8 @@ def _prompt_terminal(banner: str, question: str) -> str:
     return input("> ").strip()
 
 
-def _build_tools(state: dict) -> Tools:
-    """Custom actions the browser agent can call. `state` records the human's decision."""
+def _build_tools(state: dict, desk: AnswerDesk, auto: bool) -> Tools:
+    """Custom actions the browser agent can call. `state` records the submit decision."""
     tools = Tools()
 
     @tools.action(
@@ -64,32 +74,81 @@ def _build_tools(state: dict) -> Tools:
         "Click Submit only if it returns APPROVED."
     )
     def request_submit_approval(summary: str) -> str:
-        answer = _prompt_terminal(
-            "READY TO SUBMIT - review the browser window now (fix fields / solve CAPTCHA if needed)",
-            f"Agent summary:\n{summary}\n\nType 'y' to SUBMIT, or anything else to abort:",
-        )
         state["approval_requested"] = True
-        if answer.lower() in {"y", "yes"}:
+        state["summary"] = summary
+        if auto:
+            print(f"\n   Auto mode: submitting. Agent summary: {summary}", flush=True)
             state["approved"] = True
-            return ("APPROVED. The human reviewed the form. Click the final Submit button now, "
-                    "then confirm the page shows a submission confirmation.")
-        state["approved"] = False
+        else:
+            answer = _prompt_terminal(
+                "READY TO SUBMIT - review the browser window now (fix fields / solve CAPTCHA if needed)",
+                f"Agent summary:\n{summary}\n\nType 'y' to SUBMIT, or anything else to abort:",
+            )
+            state["approved"] = answer.lower() in {"y", "yes"}
+        if state["approved"]:
+            return ("APPROVED. Click the final Submit button now, then confirm the page shows a "
+                    "submission confirmation. If the site then asks for an emailed security code, "
+                    "call get_email_verification_code, enter it and submit again.")
         return ("REJECTED. Do NOT click Submit or change anything else. Finish now with "
                 "status 'not_submitted'.")
 
     @tools.action(
-        "Ask the human for help: a login is required, a CAPTCHA blocks you, or a required question "
-        "is not answered by the candidate profile. Returns the human's reply (they may also have "
-        "acted directly in the browser, e.g. logged in). Never guess an answer instead."
+        "Decide the answer to an application question that the candidate profile does not answer "
+        "word for word (screening questions, years with a skill, yes/no, dropdowns, short essays). "
+        "Pass the question exactly as shown, the answer options if it is a choice (separated by ' | '), "
+        "and the field type (text, textarea, select, radio, checkbox). Returns the answer to enter; "
+        "use it as given."
     )
-    def ask_human(question: str) -> str:
-        reply = _prompt_terminal("THE BROWSER AGENT NEEDS YOU", f"{question}\n(Type your answer, or 'done' after acting in the browser)")
-        return reply or "done"
+    def answer_question(question: str, options: str = "", field_type: str = "") -> str:
+        ans = desk.answer(question, options, field_type)
+        print(f"   Q: {question[:120]}\n   A: {ans.splitlines()[0][:200] if ans else ''}", flush=True)
+        return ans
+
+    @tools.action(
+        "The site emailed the candidate a verification / security code (e.g. Greenhouse after Submit). "
+        "Call this to read the code from the candidate's inbox. Pass the company or sender name "
+        "(e.g. 'greenhouse'). Returns the code, or a message saying it isn't available."
+    )
+    def get_email_verification_code(sender_hint: str = "") -> str:
+        if email_configured():
+            code = fetch_verification_code(state["started"], sender_hint)
+            if code:
+                return f"CODE: {code}"
+            if auto:
+                return "No code arrived within 2 minutes. Finish with status 'blocked' and say a code was needed."
+        if auto:
+            return ("Email reading isn't set up (EMAIL_IMAP_USER / EMAIL_IMAP_PASSWORD in .env). Finish with "
+                    "status 'blocked' and say an email verification code was needed.")
+        reply = _prompt_terminal("THE BROWSER AGENT NEEDS YOU",
+                                 "The site emailed you a verification code. Type the code here:")
+        return f"CODE: {reply}" if reply else "No code given. Finish with status 'blocked'."
+
+    if not auto:
+        @tools.action(
+            "Ask the human for help: a login is required or a CAPTCHA blocks you. Returns the human's "
+            "reply (they may also have acted directly in the browser, e.g. logged in). For questions "
+            "on the form, use answer_question instead."
+        )
+        def ask_human(question: str) -> str:
+            reply = _prompt_terminal("THE BROWSER AGENT NEEDS YOU", f"{question}\n(Type your answer, or 'done' after acting in the browser)")
+            return reply or "done"
 
     return tools
 
 
-def _task_prompt(job: Job, profile: dict, resume_pdf: Path, cover_letter_pdf: Path, cover_letter_text: str) -> str:
+def _task_prompt(job: Job, profile: dict, resume_pdf: Path, cover_letter_pdf: Path, cover_letter_text: str,
+                 auto: bool = False) -> str:
+    if auto:
+        nobody = """
+- Nobody is at the keyboard. Make every decision yourself: answer from the profile, and for any
+  other question call answer_question and use its answer. Never stop to wait for a person.
+- If you hit something only a person can do (a login wall, a CAPTCHA you can't pass, an account
+  that must be created), finish right away with status 'login_required' or 'blocked' and say what
+  it was in notes. Don't loop: if the same page fails 3 times, finish with 'blocked'."""
+    else:
+        nobody = """
+- For a login wall or CAPTCHA, call ask_human. If the human cannot help, finish with status
+  'blocked' or 'login_required'."""
     return f"""
 You are filling out a job application on behalf of the candidate.
 
@@ -106,7 +165,7 @@ Cover letter text (paste only if there is a text box instead of an upload):
 {cover_letter_text}
 </cover_letter>
 
-Candidate profile (the ONLY source of answers):
+Candidate profile (the source of every fact you enter):
 <candidate_profile>
 {json.dumps(profile, indent=2)}
 </candidate_profile>
@@ -123,9 +182,12 @@ Steps:
 Hard rules:
 - NEVER click the final Submit / Send / Apply-now-final button until request_submit_approval has
   returned APPROVED. Call request_submit_approval exactly once, when the form is complete.
-- Never invent answers. If a required question is not covered by the profile, or you hit a login
-  wall or CAPTCHA, call ask_human. If the human cannot help, finish with status 'blocked' or
-  'login_required'.
+- Never invent answers yourself. A question the profile answers directly: use the profile. Any
+  other question (screening, years with a skill, yes/no, dropdown, free text): call
+  answer_question and enter what it returns. Optional questions may be left blank.{nobody}
+- If the site emails a verification / security code, call get_email_verification_code.
+- If the page says you already applied to this job, finish with status 'not_submitted' and
+  notes starting with 'ALREADY_APPLIED'.
 - Never create accounts with passwords, never pay anything, never accept terms beyond the standard
   application consent checkbox.
 - Report status 'submitted' only if you clicked Submit after APPROVED and saw a confirmation.
@@ -140,13 +202,17 @@ async def apply_to_job(
     cover_letter_text: str,
     model: str = "claude-opus-5-5",
     max_steps: int = 60,
+    master_resume: str = "",
+    answer_model: str = "",
+    auto: bool = False,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
     SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, ERROR, APPROVED_UNCONFIRMED,
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     """
-    state = {"approval_requested": False, "approved": False}
+    state = {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
+    desk = AnswerDesk(job, profile, master_resume, answer_model or model)
 
     # A local, VISIBLE browser window (not a cloud browser), so you can watch and intervene.
     # It uses the saved profile from `python portals.py login`, so you're already logged in
@@ -174,10 +240,10 @@ async def apply_to_job(
         return RETRY_BROWSER, f"Could not open the browser, so nothing was sent.{hint} ({str(exc).splitlines()[0][:200]})"
 
     agent = Agent(
-        task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text),
+        task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
         llm=ChatAnthropic(model),
         browser=browser,
-        tools=_build_tools(state),
+        tools=_build_tools(state, desk, auto),
         output_model_schema=ApplicationOutcome,
         judge=False,  # skip the extra "did it succeed?" LLM pass; we reconcile status ourselves
     )
@@ -187,12 +253,20 @@ async def apply_to_job(
     except Exception as exc:
         logger.exception("Browser agent crashed")
         return "ERROR", f"Agent crashed: {exc}"
+    finally:
+        if auto:  # close the window so the next job (and the next scheduled run) can use the profile
+            try:
+                await browser.kill()
+            except Exception:
+                pass
 
     outcome = result.structured_output
     if outcome is None:
         return "ERROR", f"Agent did not finish (status={result.status}, error={result.error})"
 
     status = outcome.status.upper()
+    if outcome.notes.strip().upper().startswith("ALREADY_APPLIED") and status != "SUBMITTED":
+        return "ALREADY_APPLIED", outcome.notes
     # Reconcile what the model says with what the human actually decided.
     if status == "SUBMITTED" and not state["approved"]:
         logger.error("Agent reported a submission without human approval!")
