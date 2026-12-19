@@ -2,7 +2,7 @@ JANE DOE
 Austin, TX | jane.doe@example.com | +1-555-123-4567 | linkedin.com/in/janedoe | github.com/janedoe
 
 SUMMARY
-Backend engineer with 5 years of experience building Python services, data pipelines and REST APIs on AWS.
+Backend engineer with 8+ years of experience building Python services, data pipelines and REST APIs on AWS.
 
 SKILLS
 Languages: Python, SQL, JavaScript, Bash
