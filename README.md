@@ -83,7 +83,7 @@ python dashboard.py           # opens http://127.0.0.1:8765 in your browser
 python dashboard.py --port 9000
 ```
 
-To rename the agent, change `"agent_name"` at the top of `config.json` (default: OfferPilot).
+To rename the agent, change `"agent_name"` at the top of `config.json` (default: Job Hunter).
 
 The dashboard lists every job in `applications_log.csv` with its score, reason and status
 (search, filter by status / min score, click a column to sort), and links to the tailored
@@ -101,7 +101,7 @@ any run it started.
 
 ## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
 
-OfferPilot can show every application you've submitted on those five sites, in one table.
+Job Hunter can show every application you've submitted on those five sites, in one table.
 
 **1. Log in once.**
 
