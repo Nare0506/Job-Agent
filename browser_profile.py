@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -134,18 +135,160 @@ def browser_executable() -> str:
     )
 
 
-def profile_in_use() -> bool:
-    """True if a browser seems to have the profile open right now (Chrome's lock file)."""
-    lock = profile_dir() / "SingletonLock"
-    # On Mac/Linux it's a symlink to "host-pid"; a dangling one from a crash is harmless to Chrome.
-    if lock.is_symlink():
-        target = os.readlink(lock)
+# Chrome's lock files in a profile folder. On Mac/Linux SingletonLock is a symlink to "host-pid".
+_LOCK_FILES = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def _same_dir(raw: str, target: Path) -> bool:
+    try:
+        return Path(raw.strip().strip('"')).expanduser().resolve() == target
+    except Exception:
+        return False
+
+
+def profile_processes() -> list:
+    """Browser processes started with --user-data-dir=<our profile>. Never your normal Chrome,
+    which uses its own profile folder. Empty if psutil isn't installed."""
+    try:
+        import psutil
+    except ImportError:
+        return []
+    target = profile_dir().resolve()
+    found = []
+    for proc in psutil.process_iter(["pid", "cmdline"]):
         try:
-            pid = int(target.rsplit("-", 1)[-1])
+            args = proc.info.get("cmdline") or []
+        except Exception:
+            continue
+        for i, arg in enumerate(args):
+            value = None
+            if arg.startswith("--user-data-dir="):
+                value = arg.split("=", 1)[1]
+            elif arg == "--user-data-dir" and i + 1 < len(args):
+                value = args[i + 1]
+            if value is not None:
+                if _same_dir(value, target):
+                    found.append(proc)
+                break
+    return found
+
+
+def _lock_pid() -> tuple[str, int] | None:
+    lock = profile_dir() / "SingletonLock"
+    if not lock.is_symlink():
+        return None
+    try:
+        host, pid = os.readlink(lock).rsplit("-", 1)
+        return host, int(pid)
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_stale_locks() -> None:
+    for name in _LOCK_FILES:
+        try:
+            (profile_dir() / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
+def profile_in_use() -> bool:
+    """True if a browser has the profile open right now.
+
+    A lock left behind by a browser that crashed or was force-quit is cleaned up here, even if
+    its old process number now belongs to some other program."""
+    if profile_processes():
+        return True
+    lock = profile_dir() / "SingletonLock"
+    if lock.is_symlink():
+        info = _lock_pid()
+        if info is None:
+            return True
+        host, pid = info
+        try:
+            import socket
+
+            if host and host != socket.gethostname():
+                return True  # another computer (shared folder): leave it alone
+        except Exception:
+            pass
+        try:
             os.kill(pid, 0)
-            return True
-        except (ValueError, ProcessLookupError):
+        except ProcessLookupError:
+            _remove_stale_locks()
             return False
-        except PermissionError:
+        except (PermissionError, OSError):
             return True
-    return lock.exists()
+        try:
+            import psutil  # noqa: F401
+        except ImportError:
+            return True  # can't tell what that process is: assume it's the browser
+        # The process number is alive but it isn't a browser on our profile: a stale lock.
+        _remove_stale_locks()
+        return False
+    # Windows has no symlink: the lock file is held open while the browser runs.
+    if lock.exists() and sys.platform.startswith("win"):
+        try:
+            lock.unlink()  # fails while a browser holds it
+            return False
+        except OSError:
+            return True
+    return False
+
+
+def close_profile_browser(timeout: float = 20.0) -> bool:
+    """Quit the browser window(s) using the saved profile, the way Cmd+Q / closing does, so the
+    sites' login cookies are saved. Returns True if the profile is free afterwards."""
+    try:
+        import psutil
+    except ImportError:
+        return not profile_in_use()
+    procs = profile_processes()
+    if procs:
+        pids = {p.pid for p in procs}
+        roots = []
+        for p in procs:
+            try:
+                if p.ppid() not in pids:
+                    roots.append(p)
+            except psutil.Error:
+                pass
+        for p in roots or procs:
+            try:
+                p.terminate()  # SIGTERM: Chrome shuts down cleanly and writes its cookies
+            except psutil.Error:
+                pass
+        _, alive = psutil.wait_procs(procs, timeout=timeout)
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(alive, timeout=5)
+    time.sleep(0.5)
+    return not profile_in_use()
+
+
+PROFILE_BUSY_HELP = (
+    "The saved browser profile is still open in another window, usually the \"Log in to job sites\" "
+    "window. Quit that Chrome window (on a Mac: click it, then press Cmd+Q; closing the window with "
+    "the red dot leaves Chrome running), then run again."
+)
+
+
+def free_profile(say=print) -> str | None:
+    """Make sure the saved profile isn't open in another window before we use it.
+
+    If the login window (or a browser left over from an earlier run) still has it open, it is
+    quit for you; your logins are kept. Returns None when the profile is free, else a message
+    saying what you need to do."""
+    if not profile_in_use():
+        return None
+    say("The saved browser profile is still open (probably the \"Log in to job sites\" window). "
+        "Closing that window now so the agent can use your logins...")
+    if close_profile_browser():
+        say("Closed. Your logins are saved.")
+        return None
+    return PROFILE_BUSY_HELP

@@ -113,6 +113,8 @@
   .pill.SKIPPED_LOW_SCORE { --c: var(--slate); }
   .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
   .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
+  .pill.RETRY_BROWSER { --c: var(--amber); }
+  .site { font-weight: 700; } .site + .muted { display: block; font-size: 12px; margin-top: 3px; max-width: 220px; }
   .muted { color: var(--muted); }
   a { color: var(--c1, var(--accent)); font-weight: 600; }
   td a.file { display: inline-block; padding: 2px 9px; border-radius: 8px; font-size: 12px; text-decoration: none; margin: 0 4px 4px 0;
@@ -217,7 +219,7 @@
     <table>
       <thead><tr>
         <th data-k="date">Date</th><th data-k="score">Score</th><th data-k="company">Company</th>
-        <th data-k="title">Title</th><th data-k="status">Status</th><th data-k="reason">Reason / notes</th><th>Files</th>
+        <th data-k="title">Title</th><th data-k="site">Site</th><th data-k="status">Status</th><th data-k="reason">Reason / notes</th><th>Files</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -264,7 +266,7 @@ function renderStats() {
   const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) : "-";
   const items = [["Jobs", jobs.length], ["Avg score", avg], ["Tailored (dry run)", c("TAILORED_DRY_RUN")],
                  ["Submitted", c("SUBMITTED")], ["Low score", c("SKIPPED_LOW_SCORE")],
-                 ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT/.test(j.status)).length]];
+                 ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status)).length]];
   $("stats").replaceChildren(...items.map(([l, v], i) =>
     el("div", { class: "stat g" + (i + 1) }, el("b", { text: String(v) }), el("span", { text: l }))));
 }
@@ -273,7 +275,7 @@ function renderJobs() {
   const q = $("search").value.toLowerCase(), st = $("statusFilter").value;
   const min = Number($("minScore").value) || 0, pdfOnly = $("pdfOnly").checked;
   let list = jobs.filter(j =>
-    (!q || [j.company, j.title, j.reason, j.notes].join(" ").toLowerCase().includes(q)) &&
+    (!q || [j.company, j.title, j.reason, j.notes, j.site_name].join(" ").toLowerCase().includes(q)) &&
     (!st || j.status === st) && (min === 0 || (j.score ?? -1) >= min) && (!pdfOnly || j.resume_pdf));
   list.sort((a, b) => {
     let x = a[sortKey], y = b[sortKey];
@@ -293,9 +295,11 @@ function renderJobs() {
     if (j.resume_pdf) files.append(el("a", { class: "file resume", href: "/pdf/" + encodeURIComponent(j.resume_pdf), target: "_blank", text: "📄 Resume" }));
     if (j.cover_pdf) files.append(el("a", { class: "file cover", href: "/pdf/" + encodeURIComponent(j.cover_pdf), target: "_blank", text: "✉️ Cover letter" }));
     const reason = el("td", { class: "reason" }, el("span", { text: j.reason }));
+    const site = el("td", { title: j.site_hint }, el("span", { class: "site", text: j.site_name }),
+                    el("span", { class: "muted", text: j.needs_login === null ? "" : j.needs_login ? `applies on ${j.apply_where}, login needed` : `applies on ${j.apply_where}` }));
     if (j.notes) reason.append(el("span", { class: "notes", text: j.notes }));
     return el("tr", {}, el("td", { class: "muted", text: j.date }), el("td", {}, score), el("td", { text: j.company }),
-              el("td", {}, title), el("td", {}, el("span", { class: "pill " + j.status, text: j.status })), reason, files);
+              el("td", {}, title), site, el("td", {}, el("span", { class: "pill " + j.status, text: j.status })), reason, files);
   }));
 }
 
@@ -386,7 +390,7 @@ const PROMPTS = {
             help: "Type your answer below, or act in the browser window (log in, solve a CAPTCHA) and click Done.",
             buttons: [["Done", "done", "primary"]] },
   login:  { title: "Log in to your job sites in the browser window",
-            help: "Sign in to each site in the window that opened (your passwords go only to the sites). Then click Done here, or just quit that window.",
+            help: "Sign in to each site in the window that opened (your passwords go only to the sites). Then click Done here: that quits the login window so the agent can use your logins. (On a Mac, closing the window with the red dot leaves Chrome running.)",
             buttons: [["Done, I'm logged in", "done", "primary"]] },
 };
 

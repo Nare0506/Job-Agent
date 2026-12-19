@@ -29,10 +29,14 @@ from typing import Literal
 from browser_use import Agent, Browser, ChatAnthropic, Tools
 from pydantic import BaseModel
 
-from browser_profile import browser_executable, profile_dir, profile_in_use
+from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
 from scraper import Job
 
 logger = logging.getLogger(__name__)
+
+# The browser couldn't be opened, so nothing was filled in or sent. main.py keeps the job (and
+# its PDFs) and tries it again first thing on the next run, instead of counting it as done.
+RETRY_BROWSER = "RETRY_BROWSER"
 
 
 class ApplicationOutcome(BaseModel):
@@ -140,21 +144,34 @@ async def apply_to_job(
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
     SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, ERROR, APPROVED_UNCONFIRMED,
-    SUBMITTED_WITHOUT_APPROVAL.
+    SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     """
     state = {"approval_requested": False, "approved": False}
 
     # A local, VISIBLE browser window (not a cloud browser), so you can watch and intervene.
     # It uses the saved profile from `python portals.py login`, so you're already logged in
     # to LinkedIn, Indeed, Dice, Monster and ZipRecruiter.
-    if profile_in_use():
-        return "ERROR", "The saved browser profile is open in another window. Close it and run again."
-    browser = Browser(
-        "chromium",
-        headless=False,
-        user_data_dir=str(profile_dir()),
-        executable_path=browser_executable(),
-    )
+    busy = free_profile()
+    if busy:
+        return RETRY_BROWSER, busy
+    browser = None
+    try:
+        browser = Browser(
+            "chromium",
+            headless=False,
+            user_data_dir=str(profile_dir()),
+            executable_path=browser_executable(),
+        )
+        await browser.start()
+    except Exception as exc:
+        logger.exception("Could not open the browser")
+        if browser is not None:
+            try:
+                await browser.kill()
+            except Exception:
+                pass
+        hint = " The saved browser profile is open in another window." if profile_in_use() else ""
+        return RETRY_BROWSER, f"Could not open the browser, so nothing was sent.{hint} ({str(exc).splitlines()[0][:200]})"
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text),

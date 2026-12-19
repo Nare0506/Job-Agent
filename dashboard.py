@@ -40,6 +40,7 @@ import threading
 import time
 from pathlib import Path
 
+import sites
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -138,6 +139,7 @@ def load_jobs() -> list[dict]:
                 score = None
 
             url = (row.get("URL") or "").strip()
+            where = sites.describe(url, (row.get("Apply URL") or "").strip() or None, row.get("Site") or "")
             jobs.append({
                 "id": i,
                 "date": row.get("Date", ""),
@@ -150,6 +152,11 @@ def load_jobs() -> list[dict]:
                 "notes": rest,
                 "resume_pdf": _existing_pdf(resume),
                 "cover_pdf": _existing_pdf(cover),
+                "site": where["site"],
+                "site_name": where["site_name"],
+                "apply_where": where["apply_where"],
+                "needs_login": where["needs_login"],
+                "site_hint": where["hint"],
             })
     # A job can be logged more than once (an ERROR row, then a retry). Show only its latest row.
     latest: dict[str, dict] = {}

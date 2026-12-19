@@ -52,7 +52,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from browser_profile import BASE_DIR, browser_executable, profile_dir, profile_in_use
+from browser_profile import BASE_DIR, browser_executable, close_profile_browser, profile_dir, profile_in_use
 
 logger = logging.getLogger("portals")
 
@@ -461,7 +461,9 @@ def run_login(portals: list[str]) -> int:
           f"A browser window opened with a tab for: {names}.\n"
           "Sign in to each site in that window (tick 'Keep me signed in' where offered).\n"
           "Your passwords go only to the sites; this agent never sees them.\n"
-          "When you're done, quit that browser window, or type 'done' here.\n", flush=True)
+          "When you're done, type 'done' here (or click Done in the dashboard). That quits the\n"
+          "login window so the agent can use your logins. On a Mac, closing the window with the red\n"
+          "dot is not enough: Chrome keeps running until you press Cmd+Q or click Done.\n", flush=True)
     typed = threading.Event()
 
     def wait_for_enter() -> None:
@@ -472,17 +474,23 @@ def run_login(portals: list[str]) -> int:
         typed.set()
 
     threading.Thread(target=wait_for_enter, daemon=True).start()
-    while proc.poll() is None and not typed.is_set():
-        time.sleep(0.5)
-    if proc.poll() is None:
-        print("Closing the login window...", flush=True)
-        proc.terminate()  # a normal quit, so the browser saves its cookies
-        try:
-            proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    else:
-        print("Login window closed.", flush=True)
+    try:
+        while proc.poll() is None and not typed.is_set():
+            time.sleep(0.5)
+    finally:
+        # Also on Stop / Ctrl+C: never leave the login window holding the profile, or the next
+        # application run can't open the browser. (On a Mac, closing the window with the red dot
+        # leaves Chrome running, so this is what actually quits it.)
+        if proc.poll() is None:
+            print("Closing the login window...", flush=True)
+            proc.terminate()  # a normal quit, so the browser saves its cookies
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        else:
+            print("Login window closed.", flush=True)
+        close_profile_browser()  # any window Chrome reopened from it
     print("Logins saved in the browser profile. Next: python portals.py sync", flush=True)
     return 0
 
