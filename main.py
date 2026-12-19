@@ -115,7 +115,7 @@ async def run(args: argparse.Namespace) -> None:
         print(f"   Resume:       {resume_pdf}\n   Cover letter: {cover_pdf}")
 
         if args.dry_run:
-            log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {resume_pdf.name}")
+            log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {resume_pdf.name} | Reason: {fit.reasoning}")
             continue
 
         # 4. Optional per-job go/no-go before opening a browser
@@ -125,7 +125,7 @@ async def run(args: argparse.Namespace) -> None:
                 print("Stopping.")
                 break
             if choice not in {"y", "yes"}:
-                log_application(job, fit.score, "SKIPPED_BY_USER", f"PDF: {resume_pdf.name}")
+                log_application(job, fit.score, "SKIPPED_BY_USER", f"PDF: {resume_pdf.name} | Reason: {fit.reasoning}")
                 continue
 
         # 5. Apply (the agent pauses for your terminal approval before Submit)
@@ -134,7 +134,7 @@ async def run(args: argparse.Namespace) -> None:
             model=config["applier"]["model"], max_steps=config["applier"].get("max_steps", 60),
         )
         print(f"   Result: {status} - {notes}")
-        log_application(job, fit.score, status, notes)
+        log_application(job, fit.score, status, f"PDF: {resume_pdf.name} | Reason: {fit.reasoning} | {notes}")
         applied += 1
 
     print(f"\nDone. See {LOG_PATH}")
