@@ -78,6 +78,8 @@ python dashboard.py           # opens http://127.0.0.1:8765 in your browser
 python dashboard.py --port 9000
 ```
 
+To rename the agent, change `"agent_name"` at the top of `config.json` (default: OfferPilot).
+
 The dashboard lists every job in `applications_log.csv` with its score, reason and status
 (search, filter by status / min score, click a column to sort), and links to the tailored
 resume and cover letter PDFs in `output/`. Start a run with the dry run, max apps and skip

@@ -1,8 +1,20 @@
 {
+  "agent_name": "OfferPilot",
   "search": {
-    "search_terms": ["DevOps Engineer", "Platform Engineer", "Infrastructure Engineer", "Release Engineer", "Kubernetes Engineer"],
-    "locations": ["United States"],
-    "sites": ["indeed", "linkedin"],
+    "search_terms": [
+      "DevOps Engineer",
+      "Platform Engineer",
+      "Infrastructure Engineer",
+      "Release Engineer",
+      "Kubernetes Engineer"
+    ],
+    "locations": [
+      "United States"
+    ],
+    "sites": [
+      "indeed",
+      "linkedin"
+    ],
     "results_per_search": 15,
     "hours_old": 24,
     "country_indeed": "USA",
