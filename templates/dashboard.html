@@ -105,6 +105,7 @@
     <div class="row">
       <label><input type="checkbox" id="dryRun" checked> Dry run (score + PDFs, no browser)</label>
       <label>Max apps <input type="number" id="maxApps" min="0" value="0" title="0 = use config.json"></label>
+      <label title="How far back to search. 0 = use config.json. Use e.g. 72 to retry jobs that errored earlier.">Hours old <input type="number" id="hoursOld" min="0" value="0"></label>
       <label title="Skips only the 'Open browser and apply?' question. You still approve every Submit.">
         <input type="checkbox" id="skipAsk"> Skip per-job prompt</label>
       <button class="primary" id="start">Start run</button>
@@ -236,7 +237,8 @@ $("openOutput").onclick = () => post("/api/open-output");
 $("start").onclick = async () => {
   const dry = $("dryRun").checked;
   if (!dry && !confirm("Start a real run? A browser will open to fill applications. You'll still approve each Submit here.")) return;
-  const r = await post("/api/run", { dry_run: dry, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked });
+  const r = await post("/api/run", { dry_run: dry, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked,
+                                      hours_old: Number($("hoursOld").value) || 0 });
   if (r.ok) { offset = 0; $("out").textContent = ""; poll(); }
 };
 $("stop").onclick = () => post("/api/run/stop");

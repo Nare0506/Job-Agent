@@ -10,6 +10,7 @@ Usage:
     python main.py --max-apps 2    # cap browser applications this run
     python main.py --yes           # don't ask "apply to this job?" before each browser session
                                    # (the Submit approval gate is ALWAYS on regardless)
+    python main.py --hours-old 72  # search further back than config.json (e.g. to retry ERROR jobs)
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+import anthropic
 from dotenv import load_dotenv
 
 from applier import apply_to_job
@@ -66,6 +68,22 @@ def load_json(name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+class FatalAPIError(Exception):
+    """The Claude API can't be used at all right now (no credits, bad key), so stop the run."""
+
+
+def fatal_api_reason(exc: Exception) -> str | None:
+    """Return a human-readable reason if this error will fail every job, else None."""
+    text = str(exc)
+    if isinstance(exc, anthropic.BadRequestError) and "credit balance" in text.lower():
+        return "Your Anthropic API credit balance is too low. Add credits under Plans & Billing in the Claude Console."
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env."
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return f"The Anthropic API refused access: {text}"
+    return None
+
+
 # --------------------------------------------------------------------------------------
 # Pipeline
 # --------------------------------------------------------------------------------------
@@ -76,6 +94,8 @@ async def run(args: argparse.Namespace) -> None:
     min_score = config["tailoring"].get("min_match_score", 7)
     max_apps = args.max_apps or config["applier"].get("max_applications_per_run", 5)
     OUTPUT_DIR.mkdir(exist_ok=True)
+    if args.hours_old:
+        config["search"]["hours_old"] = args.hours_old
 
     # 1. Discover
     jobs = fetch_jobs(config["search"], LOG_PATH)
@@ -94,6 +114,8 @@ async def run(args: argparse.Namespace) -> None:
         try:
             fit = tailor.score_job(job)
         except Exception as exc:
+            if reason := fatal_api_reason(exc):
+                raise FatalAPIError(reason) from exc  # not logged, so the job is retried next run
             logger.warning("Scoring failed: %s", exc)
             log_application(job, "", "ERROR", f"Scoring failed: {exc}")
             continue
@@ -109,6 +131,8 @@ async def run(args: argparse.Namespace) -> None:
             resume_pdf = render_resume_pdf(tailored, profile, OUTPUT_DIR / f"{stem}_Resume.pdf")
             cover_pdf = render_cover_letter_pdf(tailored, job, profile, OUTPUT_DIR / f"{stem}_CoverLetter.pdf")
         except Exception as exc:
+            if reason := fatal_api_reason(exc):
+                raise FatalAPIError(reason) from exc
             logger.warning("Tailoring failed: %s", exc)
             log_application(job, fit.score, "ERROR", f"Tailoring failed: {exc}")
             continue
@@ -145,6 +169,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Score and tailor only; never open a browser")
     parser.add_argument("--max-apps", type=int, default=0, help="Max browser applications this run")
     parser.add_argument("--yes", action="store_true", help="Skip the per-job 'apply?' prompt (Submit gate stays on)")
+    parser.add_argument("--hours-old", type=int, default=0, help="Override config.json search.hours_old for this run")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -158,6 +183,9 @@ def main() -> None:
         asyncio.run(run(args))
     except KeyboardInterrupt:
         print("\nInterrupted. Progress so far is in applications_log.csv.")
+    except FatalAPIError as exc:
+        print(f"\nSTOPPED: {exc}\nThe remaining jobs were not logged, so they will be tried again on the next run.")
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

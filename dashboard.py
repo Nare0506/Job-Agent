@@ -145,7 +145,13 @@ def load_jobs() -> list[dict]:
                 "resume_pdf": _existing_pdf(resume),
                 "cover_pdf": _existing_pdf(cover),
             })
-    return jobs
+    # A job can be logged more than once (an ERROR row, then a retry). Show only its latest row.
+    latest: dict[str, dict] = {}
+    for job in jobs:
+        key = job["url"].lower() or f"row-{job['id']}"
+        latest.pop(key, None)
+        latest[key] = job
+    return list(latest.values())
 
 
 # --------------------------------------------------------------------------------------
@@ -285,6 +291,9 @@ def api_run_start():
     max_apps = int(body.get("max_apps") or 0)
     if max_apps > 0:
         cmd += ["--max-apps", str(max_apps)]
+    hours_old = int(body.get("hours_old") or 0)
+    if hours_old > 0:
+        cmd += ["--hours-old", str(hours_old)]
     if body.get("yes"):
         cmd.append("--yes")  # skips only the per-job prompt; the Submit gate always stays on
     if body.get("verbose"):

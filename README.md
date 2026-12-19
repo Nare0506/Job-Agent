@@ -64,6 +64,7 @@ python main.py --dry-run      # first run: scrape, score, make PDFs, no browser.
 python main.py                # full run; asks before opening a browser for each job
 python main.py --max-apps 2   # cap applications per run
 python main.py --yes          # skip the per-job prompt (the Submit approval gate stays on)
+python main.py --hours-old 72 # search further back than config.json this run
 ```
 
 When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check the browser
@@ -93,6 +94,16 @@ the agent's "needs you" questions show up the same way, with a text box for answ
 It listens on 127.0.0.1 only, and every action needs a per-launch token, so other machines
 and other websites can't start runs or answer prompts. Quitting the dashboard (Ctrl+C) stops
 any run it started.
+
+## Errors and retries
+
+Jobs logged as `ERROR` are not treated as done: the next run scores them again if the
+search returns them. Use `--hours-old` (or the dashboard's Hours old box) to search far
+enough back to find them again. The dashboard shows only the latest row for each job.
+
+If the Claude API can't be used at all (credit balance too low, bad API key), the run
+stops at the first job with a `STOPPED:` message instead of failing every job, and the
+remaining jobs are not logged, so they're tried again once you fix it.
 
 ## Log statuses
 
