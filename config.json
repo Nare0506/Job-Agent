@@ -1,11 +1,11 @@
 {
   "search": {
-    "search_terms": ["Python Developer", "Backend Engineer"],
-    "locations": ["Hyderabad, India", "Remote"],
-    "sites": ["linkedin", "indeed"],
+    "search_terms": ["DevOps Engineer", "Platform Engineer", "Infrastructure Engineer", "Release Engineer", "Kubernetes Engineer"],
+    "locations": ["United States"],
+    "sites": ["linkedin", "indeed", "zip_recruiter"],
     "results_per_search": 15,
-    "hours_old": 72,
-    "country_indeed": "india",
+    "hours_old": 24,
+    "country_indeed": "USA",
     "is_remote": false
   },
   "tailoring": {
