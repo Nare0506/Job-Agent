@@ -4,12 +4,20 @@ scraper.py - Job discovery.
 Fetches fresh job listings from LinkedIn and Indeed with `python-jobspy`, for every
 (search term x location) pair in config.json, then de-duplicates them and drops jobs
 that were already processed in an earlier run (looked up in applications_log.csv).
+
+"Already processed" is checked two ways, so the 10:00 run never re-applies to a job the
+04:00 run handled, even when a job board shows it under a different link:
+  * the listing URL, and
+  * the company + job title (the same job posted on LinkedIn and on Indeed has two URLs).
+Applications you made yourself and synced with `portals.py sync` (portal_applications.csv)
+count too.
 """
 
 from __future__ import annotations
 
 import csv
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +45,21 @@ class Job:
         """Stable identity used for de-duplication across searches and runs."""
         return self.url.strip().lower()
 
+    @property
+    def identity(self) -> str:
+        """Company + title, to spot the same job listed on two boards."""
+        return job_identity(self.company, self.title)
+
+
+_COMPANY_SUFFIX = re.compile(r"\b(inc|llc|ltd|corp|corporation|co|company|plc|lp|the)\b")
+
+
+def job_identity(company: str, title: str) -> str:
+    c = re.sub(r"[^a-z0-9]+", " ", (company or "").lower())
+    c = re.sub(r"\s+", " ", _COMPANY_SUFFIX.sub(" ", c)).strip()
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+#]+", " ", (title or "").lower())).strip()
+    return f"{c}|{t}" if c and t else ""
+
 
 def _clean(value) -> str:
     """Turn NaN / None / objects into a clean string."""
@@ -62,26 +85,52 @@ def _row_to_job(row: pd.Series) -> Job | None:
     )
 
 
+# Counts from the latest fetch_jobs() call, for the run summary.
+LAST_STATS: dict = {}
+
 # Statuses that mean "nothing useful happened, try this job again on the next run".
 RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER"}
 
 
-def load_processed_urls(log_path: Path) -> set[str]:
+def load_processed(log_path: Path) -> tuple[set[str], set[str]]:
     """
-    URLs already handled in applications_log.csv, so we never process a job twice.
+    (URLs, company+title identities) already handled, so we never process a job twice.
 
     A job whose latest row is ERROR (e.g. the API was out of credits) or RETRY_BROWSER (the
-    browser couldn't be opened) is not counted as handled, so it is scored again the next time the search returns it.
+    browser couldn't be opened) is not counted as handled, so it is scored again the next time
+    the search returns it.
     """
-    if not log_path.exists():
-        return set()
-    latest: dict[str, str] = {}
-    with log_path.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            url = (row.get("URL") or "").strip().lower()
-            if url:
-                latest[url] = (row.get("Status") or "").strip().upper()
-    return {url for url, status in latest.items() if status not in RETRYABLE_STATUSES}
+    urls: set[str] = set()
+    identities: set[str] = set()
+    if log_path.exists():
+        latest: dict[str, tuple[str, str]] = {}
+        with log_path.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                url = (row.get("URL") or "").strip().lower()
+                if url:
+                    latest[url] = ((row.get("Status") or "").strip().upper(),
+                                   job_identity(row.get("Company", ""), row.get("Title", "")))
+        for url, (status, ident) in latest.items():
+            if status not in RETRYABLE_STATUSES:
+                urls.add(url)
+                if ident:
+                    identities.add(ident)
+    portal_csv = log_path.parent / "portal_applications.csv"
+    if portal_csv.exists():
+        try:
+            with portal_csv.open(newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    if ident := job_identity(row.get("Company", ""), row.get("Title", "")):
+                        identities.add(ident)
+                    if url := (row.get("URL") or "").strip().lower():
+                        urls.add(url)
+        except Exception as exc:
+            logger.warning("Could not read %s: %s", portal_csv.name, exc)
+    return urls, identities
+
+
+def load_processed_urls(log_path: Path) -> set[str]:
+    return load_processed(log_path)[0]
 
 
 def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
@@ -92,8 +141,9 @@ def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
         search_terms, locations, sites, results_per_search, hours_old,
         country_indeed, is_remote
     """
-    already_done = load_processed_urls(log_path)
+    already_done, done_identities = load_processed(log_path)
     seen: set[str] = set()
+    duplicates = 0
     jobs: list[Job] = []
 
     for term in search_cfg["search_terms"]:
@@ -120,13 +170,23 @@ def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
 
             for _, row in df.iterrows():
                 job = _row_to_job(row)
-                if job is None or job.key in seen or job.key in already_done:
+                if job is None or job.key in seen:
+                    continue
+                if job.key in already_done or (job.identity and job.identity in done_identities):
+                    duplicates += 1
+                    seen.add(job.key)
                     continue
                 if not job.description:
                     logger.debug("Skipping %s @ %s: no description", job.title, job.company)
                     continue
+                if job.identity and job.identity in seen:   # same job from another board this run
+                    continue
                 seen.add(job.key)
+                if job.identity:
+                    seen.add(job.identity)
                 jobs.append(job)
 
-    logger.info("Found %d new jobs with descriptions", len(jobs))
+    LAST_STATS["duplicates"] = duplicates
+    logger.info("Found %d new jobs with descriptions (%d skipped: already handled in an earlier run)",
+                len(jobs), duplicates)
     return jobs

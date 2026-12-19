@@ -161,6 +161,8 @@
       <label title="How far back to search. 0 = use config.json. Use e.g. 72 to retry jobs that errored earlier.">Hours old <input type="number" id="hoursOld" min="0" value="0"></label>
       <label title="Skips only the 'Open browser and apply?' question. You still approve every Submit.">
         <input type="checkbox" id="skipAsk"> Skip per-job prompt</label>
+      <label title="Like the scheduled runs: the agent answers every question and submits by itself.">
+        <input type="checkbox" id="autoRun"> Fully automatic</label>
       <button class="primary" id="start">Start run</button>
       <button class="danger" id="stop" disabled>Stop</button>
       <span id="status">Idle</span>
@@ -207,6 +209,18 @@
   </section>
 
   <section class="card">
+    <h2>Daily runs</h2>
+    <p class="muted" style="margin:0 0 10px">Unattended runs at 4:00 and 10:00 AM Eastern (set up with <code>python scheduler.py install</code>).
+      Each run applies only to jobs no earlier run has seen.</p>
+    <div class="stats" id="runStats"></div>
+    <table style="margin-top:12px">
+      <thead><tr><th>Started</th><th>Run</th><th>Submitted</th><th>Needs you</th><th>New jobs</th><th>Already seen</th><th>Result</th><th>Submitted jobs</th></tr></thead>
+      <tbody id="runRows"></tbody>
+    </table>
+    <p class="muted" id="runsEmpty" style="display:none">No runs recorded yet.</p>
+  </section>
+
+  <section class="card">
     <h2>Jobs</h2>
     <div class="stats" id="stats"></div>
     <div class="row" style="margin:14px 0">
@@ -250,8 +264,26 @@ function el(tag, attrs = {}, ...kids) {
   return e;
 }
 
+const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
+
+// ---------------- Daily runs ----------------
+async function loadRuns() {
+  const d = await (await fetch("/api/runs")).json();
+  const last = d.runs[0];
+  const items = [["Submitted today", d.submitted_today],
+                 ["Last run submitted", last ? last.Submitted : "-"],
+                 ["Last run needs you", last ? last["Needs You"] : "-"]];
+  $("runStats").replaceChildren(...items.map(([l, v], i) =>
+    el("div", { class: "stat g" + [4, 2, 6][i] }, el("b", { text: String(v) }), el("span", { text: l }))));
+  $("runRows").replaceChildren(...d.runs.map(r => el("tr", {},
+    ...[r.Started, r.Label, r.Submitted, r["Needs You"], r["New Jobs"], r["Duplicates Skipped"], r.Result, r["Submitted Jobs"]]
+      .map(v => el("td", { text: v || "" })))));
+  $("runsEmpty").style.display = d.runs.length ? "none" : "";
+}
+
 // ---------------- Jobs ----------------
 async function loadJobs() {
+  loadRuns();
   jobs = await (await fetch("/api/jobs")).json();
   const statuses = [...new Set(jobs.map(j => j.status))].sort();
   const sel = $("statusFilter"), cur = sel.value;
@@ -292,8 +324,8 @@ function renderJobs() {
       : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo"), text: `${j.score}/10` });
     const title = j.url ? el("a", { href: j.url, target: "_blank", rel: "noopener noreferrer", text: j.title }) : el("span", { text: j.title });
     const files = el("td");
-    if (j.resume_pdf) files.append(el("a", { class: "file resume", href: "/pdf/" + encodeURIComponent(j.resume_pdf), target: "_blank", text: "📄 Resume" }));
-    if (j.cover_pdf) files.append(el("a", { class: "file cover", href: "/pdf/" + encodeURIComponent(j.cover_pdf), target: "_blank", text: "✉️ Cover letter" }));
+    if (j.resume_pdf) files.append(el("a", { class: "file resume", href: "/pdf/" + pdfPath(j.resume_pdf), target: "_blank", text: "📄 Resume" }));
+    if (j.cover_pdf) files.append(el("a", { class: "file cover", href: "/pdf/" + pdfPath(j.cover_pdf), target: "_blank", text: "✉️ Cover letter" }));
     const reason = el("td", { class: "reason" }, el("span", { text: j.reason }));
     const site = el("td", { title: j.site_hint }, el("span", { class: "site", text: j.site_name }),
                     el("span", { class: "muted", text: j.needs_login === null ? "" : j.needs_login ? `applies on ${j.apply_where}, login needed` : `applies on ${j.apply_where}` }));
@@ -369,8 +401,10 @@ $("openOutput").onclick = () => post("/api/open-output");
 // ---------------- Runs ----------------
 $("start").onclick = async () => {
   const dry = $("dryRun").checked;
-  if (!dry && !confirm("Start a real run? A browser will open to fill applications. You'll still approve each Submit here.")) return;
-  const r = await post("/api/run", { dry_run: dry, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked,
+  const auto = $("autoRun").checked;
+  if (!dry && !confirm(auto ? "Start a fully automatic run? The agent will answer questions and SUBMIT applications without asking you."
+                            : "Start a real run? A browser will open to fill applications. You'll still approve each Submit here.")) return;
+  const r = await post("/api/run", { dry_run: dry, auto, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked,
                                       hours_old: Number($("hoursOld").value) || 0 });
   if (r.ok) { offset = 0; $("out").textContent = ""; poll(); }
 };

@@ -11,6 +11,9 @@ Usage:
     python main.py --yes           # don't ask "apply to this job?" before each browser session
                                    # (the Submit approval gate is ALWAYS on regardless)
     python main.py --hours-old 72  # search further back than config.json (e.g. to retry ERROR jobs)
+    python main.py --auto          # nobody at the keyboard: the agent answers every question and
+                                   # submits by itself (this is what the daily schedule runs)
+    python main.py --report        # how many applications were submitted, per day and per run
 
 If the browser can't be opened for a job (for example the "Log in to job sites" window still has
 the saved profile open), nothing is sent: the job and its PDFs are kept in
@@ -24,8 +27,11 @@ import asyncio
 import csv
 import json
 import logging
+import subprocess
+import sys
+from collections import Counter
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import anthropic
@@ -34,14 +40,21 @@ from dotenv import load_dotenv
 import sites
 from applier import RETRY_BROWSER, apply_to_job
 from browser_profile import free_profile
+import scraper
 from scraper import Job, fetch_jobs
-from tailor import Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, safe_filename
+from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
+                    safe_filename)
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output"
 LOG_PATH = BASE_DIR / "applications_log.csv"
 PENDING_PATH = BASE_DIR / "pending_applications.json"
 LOG_FIELDS = ["Date", "Company", "Title", "URL", "Match Score", "Status", "Notes", "Site", "Apply URL"]
+RUNS_PATH = BASE_DIR / "runs_log.csv"
+RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Skipped", "Low Score",
+              "Tailored", "Submitted", "Needs You", "Errors", "Submitted Jobs", "Result"]
+SUBMITTED_STATUSES = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
+NEEDS_YOU_STATUSES = {"BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
 
 logger = logging.getLogger("job_agent")
 
@@ -67,8 +80,15 @@ def _upgrade_log_header() -> None:
     tmp.replace(LOG_PATH)
 
 
+RUN_COUNTS: Counter = Counter()
+RUN_SUBMITTED: list[str] = []
+
+
 def log_application(job: Job, score: int | str, status: str, notes: str = "") -> None:
     """Append one row to applications_log.csv (creates the file with a header on first use)."""
+    RUN_COUNTS[status] += 1
+    if status in SUBMITTED_STATUSES:
+        RUN_SUBMITTED.append(f"{job.company} - {job.title}")
     new_file = not LOG_PATH.exists()
     if not new_file:
         _upgrade_log_header()
@@ -174,8 +194,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran."""
     info = sites.describe(job.url, job.apply_url, job.site)
     print(f"   Site: {info['hint']}")
-    pdf_note = f"PDF: {resume_pdf.name} | Reason: {reasoning}"
-    if not args.yes:
+    try:
+        rel = resume_pdf.resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
+    except ValueError:
+        rel = resume_pdf.name
+    pdf_note = f"PDF: {rel} | Reason: {reasoning}"
+    if not (args.yes or args.auto):
         choice = input("   Open browser and apply? Review the PDFs first. [y/N/q]: ").strip().lower()
         if choice == "q":
             raise StopRun("You chose to stop.")
@@ -184,10 +208,13 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
             log_application(job, score, "SKIPPED_BY_USER", pdf_note)
             return False
 
-    # The agent pauses for your terminal approval before Submit.
+    # The agent pauses for your terminal approval before Submit (unless --auto).
     status, notes = await apply_to_job(
         job, profile, resume_pdf, cover_pdf, cover_text,
         model=config["applier"]["model"], max_steps=config["applier"].get("max_steps", 60),
+        master_resume=config["_master_resume"],
+        answer_model=config["applier"].get("answer_model") or config["tailoring"]["model"],
+        auto=args.auto,
     )
     print(f"   Result: {status} - {notes}")
     if status == RETRY_BROWSER:
@@ -203,9 +230,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
 async def run(args: argparse.Namespace) -> int:
     config = load_json("config.json")
     profile = load_json("candidate_profile.json")
-    tailor = Tailor(load_master_resume(BASE_DIR), model=config["tailoring"]["model"])
+    config["_master_resume"] = load_master_resume(BASE_DIR)
+    tailor = Tailor(config["_master_resume"], model=config["tailoring"]["model"])
     min_score = config["tailoring"].get("min_match_score", 7)
-    max_apps = args.max_apps or config["applier"].get("max_applications_per_run", 5)
+    max_apps = args.max_apps or (args.auto and config.get("schedule", {}).get("max_applications_per_run")) \
+        or config["applier"].get("max_applications_per_run", 5)
+    resume_name, cover_name = resume_file_names(profile, config)
     OUTPUT_DIR.mkdir(exist_ok=True)
     if args.hours_old:
         config["search"]["hours_old"] = args.hours_old
@@ -239,6 +269,8 @@ async def run(args: argparse.Namespace) -> int:
         # 1. Discover
         pending_keys = {i["job_obj"].key for i in load_pending()}
         jobs = [j for j in fetch_jobs(config["search"], LOG_PATH) if j.key not in pending_keys]
+        RUN_COUNTS["_new"] = len(jobs)
+        RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
         if not jobs:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
@@ -266,9 +298,11 @@ async def run(args: argparse.Namespace) -> int:
             # 3. Tailor + render PDFs
             try:
                 tailored = tailor.tailor(job, profile["personal"]["full_name"])
-                stem = safe_filename(profile["personal"]["last_name"], job.company, job.title)
-                resume_pdf = render_resume_pdf(tailored, profile, OUTPUT_DIR / f"{stem}_Resume.pdf")
-                cover_pdf = render_cover_letter_pdf(tailored, job, profile, OUTPUT_DIR / f"{stem}_CoverLetter.pdf")
+                # One folder per job; the files inside keep the same plain name for every job.
+                folder = OUTPUT_DIR / safe_filename(datetime.now().strftime("%Y-%m-%d"), job.company, job.title)
+                folder.mkdir(parents=True, exist_ok=True)
+                resume_pdf = render_resume_pdf(tailored, profile, folder / resume_name)
+                cover_pdf = render_cover_letter_pdf(tailored, job, profile, folder / cover_name)
             except Exception as exc:
                 if reason := fatal_api_reason(exc):
                     raise FatalAPIError(reason) from exc
@@ -279,7 +313,8 @@ async def run(args: argparse.Namespace) -> int:
 
             if args.dry_run:
                 print(f"   Site: {sites.describe(job.url, job.apply_url, job.site)['hint']}")
-                log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {resume_pdf.name} | Reason: {fit.reasoning}")
+                rel = resume_pdf.relative_to(OUTPUT_DIR).as_posix()
+                log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {rel} | Reason: {fit.reasoning}")
                 continue
 
             # 4-5. Per-job go/no-go, then the browser application
@@ -294,14 +329,109 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------------------
+# Run summary and report
+# --------------------------------------------------------------------------------------
+def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict:
+    c = RUN_COUNTS
+    row = {
+        "Started": started.strftime("%Y-%m-%d %H:%M"),
+        "Finished": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "Label": args.label or ("scheduled" if args.auto else "manual"),
+        "Mode": "dry run" if args.dry_run else ("auto" if args.auto else "interactive"),
+        "New Jobs": c["_new"],
+        "Duplicates Skipped": c["_duplicates"],
+        "Low Score": c["SKIPPED_LOW_SCORE"],
+        "Tailored": c["TAILORED_DRY_RUN"] + sum(v for k, v in c.items() if not k.startswith("_")
+                                                and k not in {"SKIPPED_LOW_SCORE", "ERROR", "TAILORED_DRY_RUN"}),
+        "Submitted": sum(c[s] for s in SUBMITTED_STATUSES),
+        "Needs You": sum(c[s] for s in NEEDS_YOU_STATUSES),
+        "Errors": c["ERROR"] + c["RETRY_BROWSER"],
+        "Submitted Jobs": "; ".join(RUN_SUBMITTED),
+        "Result": result,
+    }
+    new = not RUNS_PATH.exists()
+    with RUNS_PATH.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=RUN_FIELDS)
+        if new:
+            w.writeheader()
+        w.writerow(row)
+    print(f"\nThis run: {row['Submitted']} submitted, {row['Needs You']} need you, {row['Errors']} errors, "
+          f"{row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled earlier were skipped).")
+    return row
+
+
+def notify(title: str, message: str) -> None:
+    """A Mac notification (no-op elsewhere)."""
+    if sys.platform != "darwin":
+        return
+    safe = lambda t: t.replace("\\", "").replace('"', "'")
+    try:
+        subprocess.run(["osascript", "-e", f'display notification "{safe(message)}" with title "{safe(title)}"'],
+                       timeout=10, check=False)
+    except Exception:
+        pass
+
+
+def report(days: int = 7) -> None:
+    """Print how many applications were submitted per day, and the latest runs."""
+    per_day: Counter = Counter()
+    needs: Counter = Counter()
+    today = datetime.now().strftime("%Y-%m-%d")
+    submitted_today: list[str] = []
+    needs_today: list[str] = []
+    if LOG_PATH.exists():
+        with LOG_PATH.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                day, status = (row.get("Date") or "")[:10], (row.get("Status") or "").upper()
+                if status in SUBMITTED_STATUSES:
+                    per_day[day] += 1
+                    if day == today:
+                        submitted_today.append(f"{row.get('Date', '')[11:]}  {row.get('Company', '')} - {row.get('Title', '')}"
+                                               + ("  (check: no confirmation page seen)" if status == "APPROVED_UNCONFIRMED" else ""))
+                elif status in NEEDS_YOU_STATUSES:
+                    needs[day] += 1
+                    if day == today:
+                        needs_today.append(f"{row.get('Company', '')} - {row.get('Title', '')}: {status}  {row.get('Apply URL') or row.get('URL', '')}")
+    print(f"\nApplications submitted today ({today}): {per_day[today]}")
+    for line in submitted_today:
+        print(f"   {line}")
+    if needs_today:
+        print(f"\nNeed you today (finish these by hand): {len(needs_today)}")
+        for line in needs_today:
+            print(f"   {line}")
+    print(f"\nLast {days} days:")
+    print("   Date         Submitted  Needs you")
+    for n in range(days):
+        day = (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
+        print(f"   {day}   {per_day[day]:>9}  {needs[day]:>9}")
+    print(f"   Total submitted, all time: {sum(per_day.values())}")
+    if RUNS_PATH.exists():
+        with RUNS_PATH.open(newline="", encoding="utf-8") as f:
+            runs = list(csv.DictReader(f))[-10:]
+        if runs:
+            print("\nLatest runs:")
+            print("   Started            Label     Submitted  Needs you  New jobs  Result")
+            for r in runs:
+                print(f"   {r['Started']:<18} {r['Label'][:8]:<9} {r['Submitted']:>9}  {r['Needs You']:>9}  {r['New Jobs']:>8}  {r['Result']}")
+    print()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AI job application agent")
     parser.add_argument("--dry-run", action="store_true", help="Score and tailor only; never open a browser")
     parser.add_argument("--max-apps", type=int, default=0, help="Max browser applications this run")
     parser.add_argument("--yes", action="store_true", help="Skip the per-job 'apply?' prompt (Submit gate stays on)")
     parser.add_argument("--hours-old", type=int, default=0, help="Override config.json search.hours_old for this run")
+    parser.add_argument("--auto", action="store_true",
+                        help="Unattended: answer every question and submit without asking (the daily schedule uses this)")
+    parser.add_argument("--label", default="", help="Name for this run in runs_log.csv, e.g. 04:00")
+    parser.add_argument("--report", action="store_true", help="Show how many applications were submitted, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
+    if args.report:
+        report()
+        return
 
     load_dotenv(BASE_DIR / ".env")
     logging.basicConfig(
@@ -310,13 +440,23 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
     code = 0
+    started = datetime.now()
+    result = "ok"
     try:
         code = asyncio.run(run(args))
+        result = "ok" if code == 0 else "stopped"
     except KeyboardInterrupt:
+        result = "interrupted"
         print("\nInterrupted. Progress so far is in applications_log.csv.")
     except FatalAPIError as exc:
+        result = f"stopped: {exc}"
+        code = 2
         print(f"\nSTOPPED: {exc}\nThe remaining jobs were not logged, so they will be tried again on the next run.")
-        raise SystemExit(2)
+    finally:
+        row = record_run(args, started, result)
+        if args.auto:
+            notify(f"Job Hunter {row['Label']} run",
+                   f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))
     if code:
         raise SystemExit(code)
 

@@ -27,7 +27,21 @@
   "applier": {
     "model": "claude-opus-5-5",
     "max_steps": 60,
-    "max_applications_per_run": 5
+    "max_applications_per_run": 5,
+    "answer_model": "claude-opus-5-5"
+  },
+  "schedule": {
+    "timezone": "America/New_York",
+    "times": [
+      "04:00",
+      "10:00"
+    ],
+    "catch_up_hours": 4,
+    "max_applications_per_run": 10
+  },
+  "output": {
+    "resume_file_name": "",
+    "cover_letter_file_name": ""
   },
   "browser": {
     "profile_dir": "browser_profile",
