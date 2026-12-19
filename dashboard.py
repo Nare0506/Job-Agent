@@ -1,0 +1,340 @@
+"""
+dashboard.py - A small local web dashboard for the job agent.
+
+    python dashboard.py            # then open http://127.0.0.1:8765
+    python dashboard.py --port 9000
+
+What it does
+------------
+* Lists every job in applications_log.csv with its score, reason and status, with filters and sorting.
+* Opens the tailored resume / cover letter PDFs from output/.
+* Starts `main.py` runs (dry run, max apps, skip per-job prompt) and streams the live output.
+* Relays the agent's prompts to you. The Submit approval gate is NOT bypassed: when the agent
+  is ready to submit, the run stops and waits, and the dashboard shows a "Ready to submit"
+  panel. Nothing is submitted until you click "Submit" (which types `y` for you, exactly
+  like answering in the terminal). Every other answer aborts.
+
+Security
+--------
+* Binds to 127.0.0.1 only, so nothing outside your Mac can reach it.
+* Every action that changes something needs a random per-launch token that only the dashboard
+  page knows, and the Host header must be localhost, so other websites open in your browser
+  cannot start runs or answer prompts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import csv
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+
+BASE_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = BASE_DIR / "output"
+LOG_PATH = BASE_DIR / "applications_log.csv"
+HOST = "127.0.0.1"
+
+TOKEN = secrets.token_urlsafe(32)
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+# Markers printed by main.py / applier.py when they block on input().
+PROMPT_MARKERS = [
+    ("submit", "READY TO SUBMIT"),
+    ("ask", "THE BROWSER AGENT NEEDS YOU"),
+    ("apply", "Open browser and apply?"),
+]
+
+app = Flask(__name__, template_folder=str(BASE_DIR / "templates"))
+
+
+# --------------------------------------------------------------------------------------
+# Request guards
+# --------------------------------------------------------------------------------------
+@app.before_request
+def check_host() -> None:
+    """Refuse requests whose Host isn't localhost (blocks DNS-rebinding attacks)."""
+    host = (request.host or "").rsplit(":", 1)[0].strip("[]")
+    if host not in {"127.0.0.1", "localhost"}:
+        abort(403)
+
+
+def require_token() -> None:
+    if not secrets.compare_digest(request.headers.get("X-Dashboard-Token", ""), TOKEN):
+        abort(403)
+
+
+# --------------------------------------------------------------------------------------
+# Jobs (applications_log.csv)
+# --------------------------------------------------------------------------------------
+def _safe_filename(*parts: str) -> str:
+    # Same rule as tailor.safe_filename (kept here so the dashboard needs no API libraries).
+    return re.sub(r"[^A-Za-z0-9]+", "_", "_".join(parts)).strip("_")[:80]
+
+
+def _last_name() -> str:
+    try:
+        profile = json.loads((BASE_DIR / "candidate_profile.json").read_text(encoding="utf-8"))
+        return profile.get("personal", {}).get("last_name", "")
+    except Exception:
+        return ""
+
+
+def _split_notes(notes: str) -> tuple[str, str, str]:
+    """Notes look like 'PDF: x.pdf | Reason: ... | agent notes' (older rows: just 'PDF: x.pdf')."""
+    pdf, reason, rest = "", "", []
+    for part in notes.split(" | "):
+        if part.startswith("PDF: ") and not pdf:
+            pdf = part[5:].strip()
+        elif part.startswith("Reason: ") and not reason:
+            reason = part[8:].strip()
+        else:
+            rest.append(part)
+    return pdf, reason, " | ".join(rest).strip()
+
+
+def _existing_pdf(name: str) -> str:
+    return name if name and (OUTPUT_DIR / name).is_file() else ""
+
+
+def load_jobs() -> list[dict]:
+    if not LOG_PATH.exists():
+        return []
+    last_name = _last_name()
+    jobs = []
+    with LOG_PATH.open(newline="", encoding="utf-8") as f:
+        for i, row in enumerate(csv.DictReader(f)):
+            status = (row.get("Status") or "").strip()
+            notes = row.get("Notes") or ""
+            pdf, reason, rest = _split_notes(notes)
+            if status == "SKIPPED_LOW_SCORE" and not reason:
+                reason, rest = rest, ""  # low-score rows store only the reasoning
+
+            resume = pdf
+            if not resume and last_name:
+                resume = f"{_safe_filename(last_name, row.get('Company', ''), row.get('Title', ''))}_Resume.pdf"
+            cover = resume[: -len("_Resume.pdf")] + "_CoverLetter.pdf" if resume.endswith("_Resume.pdf") else ""
+
+            score_raw = (row.get("Match Score") or "").strip()
+            try:
+                score = int(float(score_raw))
+            except ValueError:
+                score = None
+
+            url = (row.get("URL") or "").strip()
+            jobs.append({
+                "id": i,
+                "date": row.get("Date", ""),
+                "company": row.get("Company", ""),
+                "title": row.get("Title", ""),
+                "url": url if url.startswith(("http://", "https://")) else "",
+                "score": score,
+                "status": status,
+                "reason": reason,
+                "notes": rest,
+                "resume_pdf": _existing_pdf(resume),
+                "cover_pdf": _existing_pdf(cover),
+            })
+    return jobs
+
+
+# --------------------------------------------------------------------------------------
+# Runs (main.py as a subprocess)
+# --------------------------------------------------------------------------------------
+class Run:
+    def __init__(self, cmd: list[str]):
+        self.cmd = cmd
+        self.output = ""
+        self.input_offset = 0  # output length when we last sent an answer
+        self.started = time.time()
+        self.lock = threading.Lock()
+        env = dict(os.environ, PYTHONUNBUFFERED="1", NO_COLOR="1", FORCE_COLOR="0")
+        self.proc = subprocess.Popen(
+            cmd, cwd=BASE_DIR, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self) -> None:
+        fd = self.proc.stdout.fileno()
+        while True:
+            # Read raw chunks, not lines: input() prompts don't end with a newline.
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            text = ANSI_RE.sub("", chunk.decode("utf-8", errors="replace")).replace("\r\n", "\n")
+            with self.lock:
+                self.output += text
+        self.proc.wait()
+
+    @property
+    def running(self) -> bool:
+        return self.proc.poll() is None
+
+    def pending_prompt(self) -> str | None:
+        """Which prompt (if any) the agent printed since our last answer."""
+        if not self.running:
+            return None
+        with self.lock:
+            tail = self.output[self.input_offset:]
+        best, best_pos = None, -1
+        for kind, marker in PROMPT_MARKERS:
+            pos = tail.rfind(marker)
+            if pos > best_pos:
+                best, best_pos = kind, pos
+        return best
+
+    def send(self, text: str) -> None:
+        if not self.running:
+            raise RuntimeError("The run has finished.")
+        line = text.replace("\r", " ").replace("\n", " ")
+        self.proc.stdin.write((line + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+        with self.lock:
+            self.output += f"{line}\n"  # echo, like a terminal would
+            self.input_offset = len(self.output)
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        if getattr(self, "_interrupted", False):
+            self.proc.kill()
+        else:
+            self._interrupted = True
+            self.proc.send_signal(signal.SIGINT)
+
+
+current_run: Run | None = None
+run_lock = threading.Lock()
+
+
+@atexit.register
+def _cleanup() -> None:
+    if current_run and current_run.running:
+        current_run.proc.terminate()
+
+
+# --------------------------------------------------------------------------------------
+# Routes
+# --------------------------------------------------------------------------------------
+@app.get("/")
+def index():
+    return render_template("dashboard.html", token=TOKEN)
+
+
+@app.get("/api/jobs")
+def api_jobs():
+    return jsonify(load_jobs())
+
+
+@app.get("/pdf/<path:name>")
+def pdf(name: str):
+    if not name.lower().endswith(".pdf"):
+        abort(404)
+    return send_from_directory(OUTPUT_DIR, name, mimetype="application/pdf")
+
+
+@app.get("/api/run")
+def api_run_status():
+    since = request.args.get("since", default=0, type=int)
+    run = current_run
+    if run is None:
+        return jsonify({"exists": False, "running": False, "output": "", "offset": 0, "prompt": None})
+    with run.lock:
+        out = run.output
+    since = since if 0 <= since <= len(out) else 0
+    return jsonify({
+        "exists": True,
+        "running": run.running,
+        "exit_code": run.proc.returncode,
+        "command": " ".join(Path(c).name if i == 0 else c for i, c in enumerate(run.cmd)),
+        "output": out[since:],
+        "offset": len(out),
+        "reset": since == 0,
+        "prompt": run.pending_prompt(),
+    })
+
+
+@app.post("/api/run")
+def api_run_start():
+    global current_run
+    require_token()
+    body = request.get_json(silent=True) or {}
+    cmd = [sys.executable, "-u", str(BASE_DIR / "main.py")]
+    if body.get("dry_run"):
+        cmd.append("--dry-run")
+    max_apps = int(body.get("max_apps") or 0)
+    if max_apps > 0:
+        cmd += ["--max-apps", str(max_apps)]
+    if body.get("yes"):
+        cmd.append("--yes")  # skips only the per-job prompt; the Submit gate always stays on
+    if body.get("verbose"):
+        cmd.append("--verbose")
+    with run_lock:
+        if current_run and current_run.running:
+            return jsonify({"error": "A run is already in progress."}), 409
+        current_run = Run(cmd)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/run/input")
+def api_run_input():
+    require_token()
+    if current_run is None:
+        return jsonify({"error": "No run in progress."}), 409
+    text = str((request.get_json(silent=True) or {}).get("text", ""))
+    try:
+        current_run.send(text)
+    except (RuntimeError, BrokenPipeError) as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify({"ok": True})
+
+
+@app.post("/api/run/stop")
+def api_run_stop():
+    require_token()
+    if current_run:
+        current_run.stop()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/open-output")
+def api_open_output():
+    require_token()
+    OUTPUT_DIR.mkdir(exist_ok=True)
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(OUTPUT_DIR)])
+    elif sys.platform.startswith("win"):
+        os.startfile(OUTPUT_DIR)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(OUTPUT_DIR)])
+    return jsonify({"ok": True})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Local dashboard for the job agent")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-browser", action="store_true", help="Don't open the dashboard in your browser")
+    args = parser.parse_args()
+
+    url = f"http://{HOST}:{args.port}"
+    print(f"Job agent dashboard: {url}  (Ctrl+C to quit)")
+    if not args.no_browser:
+        import webbrowser
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    # threaded=True so the live output keeps polling while a request waits.
+    app.run(host=HOST, port=args.port, debug=False, threaded=True, use_reloader=False)
+
+
+if __name__ == "__main__":
+    main()

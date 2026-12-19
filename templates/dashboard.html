@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Agent Dashboard</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #2f6fed; --good: #12805c; --warn: #b54708; --bad: #c0362c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --card: #1a1e24; --text: #e6e8eb; --muted: #98a2b3; --line: #2c323b;
+            --accent: #6b9bff; --good: #3ccb8f; --warn: #f5a524; --bad: #ff6b5e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { padding: 16px 24px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line);
+           background: var(--card); }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  main { padding: 20px 24px; display: grid; gap: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 90px; }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  button, .btn { font: inherit; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line);
+                 background: var(--card); color: var(--text); cursor: pointer; text-decoration: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select { font: inherit; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line);
+                  background: var(--card); color: var(--text); }
+  input[type=number] { width: 70px; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  pre#out { background: #0d1117; color: #d1d5db; border-radius: 8px; padding: 12px; height: 340px;
+            overflow: auto; margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  th.sorted::after { content: " ▾"; } th.sorted.asc::after { content: " ▴"; }
+  td.reason { max-width: 420px; color: var(--muted); }
+  td.reason .notes { display: block; font-size: 12px; margin-top: 4px; }
+  .score { font-weight: 700; }
+  .score.hi { color: var(--good); } .score.mid { color: var(--warn); } .score.lo { color: var(--bad); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line);
+          white-space: nowrap; }
+  .pill.SUBMITTED { color: var(--good); border-color: var(--good); }
+  .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL, .pill.BLOCKED, .pill.LOGIN_REQUIRED { color: var(--bad); border-color: var(--bad); }
+  .pill.APPROVED_UNCONFIRMED, .pill.TAILORED_DRY_RUN { color: var(--warn); border-color: var(--warn); }
+  .muted { color: var(--muted); }
+  a { color: var(--accent); }
+  #prompt { display: none; margin-top: 12px; border-radius: 10px; padding: 14px; border: 2px solid var(--accent); }
+  #prompt.submit { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  #prompt h3 { margin: 0 0 6px; font-size: 15px; }
+  #prompt pre { white-space: pre-wrap; margin: 8px 0; font-size: 12.5px; max-height: 200px; overflow: auto; }
+  #status { font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Job Agent Dashboard</h1>
+  <button id="openOutput">Open output folder</button>
+  <button id="refresh">Refresh jobs</button>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Run the agent</h2>
+    <div class="row">
+      <label><input type="checkbox" id="dryRun" checked> Dry run (score + PDFs, no browser)</label>
+      <label>Max apps <input type="number" id="maxApps" min="0" value="0" title="0 = use config.json"></label>
+      <label title="Skips only the 'Open browser and apply?' question. You still approve every Submit.">
+        <input type="checkbox" id="skipAsk"> Skip per-job prompt</label>
+      <button class="primary" id="start">Start run</button>
+      <button class="danger" id="stop" disabled>Stop</button>
+      <span id="status" class="muted">Idle</span>
+    </div>
+
+    <div id="prompt">
+      <h3 id="promptTitle"></h3>
+      <div id="promptHelp" class="muted"></div>
+      <pre id="promptText"></pre>
+      <div class="row" id="promptButtons"></div>
+    </div>
+
+    <pre id="out"></pre>
+    <form class="row" id="inputForm" style="margin-top:8px">
+      <input id="inputText" placeholder="Type an answer for the agent and press Enter" style="flex:1" autocomplete="off" disabled>
+      <button id="send" disabled>Send</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Jobs</h2>
+    <div class="stats" id="stats"></div>
+    <div class="row" style="margin:14px 0">
+      <input id="search" placeholder="Search company, title, reason" style="min-width:260px">
+      <select id="statusFilter"><option value="">All statuses</option></select>
+      <label>Min score <input type="number" id="minScore" min="0" max="10" value="0"></label>
+      <label><input type="checkbox" id="pdfOnly"> Has PDFs</label>
+      <span class="muted" id="count"></span>
+    </div>
+    <table>
+      <thead><tr>
+        <th data-k="date">Date</th><th data-k="score">Score</th><th data-k="company">Company</th>
+        <th data-k="title">Title</th><th data-k="status">Status</th><th data-k="reason">Reason / notes</th><th>Files</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="muted" id="empty" style="display:none">No jobs yet. Start a dry run above to fill applications_log.csv.</p>
+  </section>
+</main>
+
+<script>
+const TOKEN = {{ token|tojson }};
+const $ = id => document.getElementById(id);
+let jobs = [], sortKey = "date", sortAsc = false, offset = 0, wasRunning = false;
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Dashboard-Token": TOKEN },
+                               body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) alert(data.error || `Request failed (${r.status})`);
+  return data;
+}
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  kids.forEach(k => k && e.append(k));
+  return e;
+}
+
+// ---------------- Jobs ----------------
+async function loadJobs() {
+  jobs = await (await fetch("/api/jobs")).json();
+  const statuses = [...new Set(jobs.map(j => j.status))].sort();
+  const sel = $("statusFilter"), cur = sel.value;
+  sel.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: s })));
+  sel.value = statuses.includes(cur) ? cur : "";
+  renderStats(); renderJobs();
+}
+
+function renderStats() {
+  const c = s => jobs.filter(j => j.status === s).length;
+  const scored = jobs.filter(j => j.score !== null);
+  const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) : "-";
+  const items = [["Jobs", jobs.length], ["Avg score", avg], ["Tailored (dry run)", c("TAILORED_DRY_RUN")],
+                 ["Submitted", c("SUBMITTED")], ["Low score", c("SKIPPED_LOW_SCORE")],
+                 ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT/.test(j.status)).length]];
+  $("stats").replaceChildren(...items.map(([l, v]) => el("div", { class: "stat" }, el("b", { text: String(v) }), el("span", { text: l }))));
+}
+
+function renderJobs() {
+  const q = $("search").value.toLowerCase(), st = $("statusFilter").value;
+  const min = Number($("minScore").value) || 0, pdfOnly = $("pdfOnly").checked;
+  let list = jobs.filter(j =>
+    (!q || [j.company, j.title, j.reason, j.notes].join(" ").toLowerCase().includes(q)) &&
+    (!st || j.status === st) && (min === 0 || (j.score ?? -1) >= min) && (!pdfOnly || j.resume_pdf));
+  list.sort((a, b) => {
+    let x = a[sortKey], y = b[sortKey];
+    if (sortKey === "score") { x = x ?? -1; y = y ?? -1; } else { x = String(x).toLowerCase(); y = String(y).toLowerCase(); }
+    return (x < y ? -1 : x > y ? 1 : 0) * (sortAsc ? 1 : -1) || b.id - a.id;
+  });
+  document.querySelectorAll("th[data-k]").forEach(th => {
+    th.classList.toggle("sorted", th.dataset.k === sortKey); th.classList.toggle("asc", sortAsc);
+  });
+  $("count").textContent = `${list.length} of ${jobs.length}`;
+  $("empty").style.display = jobs.length ? "none" : "block";
+  $("rows").replaceChildren(...list.map(j => {
+    const score = j.score === null ? el("span", { class: "muted", text: "-" })
+      : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo"), text: `${j.score}/10` });
+    const title = j.url ? el("a", { href: j.url, target: "_blank", rel: "noopener noreferrer", text: j.title }) : el("span", { text: j.title });
+    const files = el("td");
+    if (j.resume_pdf) files.append(el("a", { href: "/pdf/" + encodeURIComponent(j.resume_pdf), target: "_blank", text: "Resume" }));
+    if (j.cover_pdf) files.append(" · ", el("a", { href: "/pdf/" + encodeURIComponent(j.cover_pdf), target: "_blank", text: "Cover letter" }));
+    const reason = el("td", { class: "reason" }, el("span", { text: j.reason }));
+    if (j.notes) reason.append(el("span", { class: "notes", text: j.notes }));
+    return el("tr", {}, el("td", { class: "muted", text: j.date }), el("td", {}, score), el("td", { text: j.company }),
+              el("td", {}, title), el("td", {}, el("span", { class: "pill " + j.status, text: j.status })), reason, files);
+  }));
+}
+
+document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
+  if (sortKey === th.dataset.k) sortAsc = !sortAsc; else { sortKey = th.dataset.k; sortAsc = th.dataset.k !== "score" && th.dataset.k !== "date" ? true : false; }
+  renderJobs();
+});
+["search", "statusFilter", "minScore", "pdfOnly"].forEach(id => $(id).addEventListener("input", renderJobs));
+$("refresh").onclick = loadJobs;
+$("openOutput").onclick = () => post("/api/open-output");
+
+// ---------------- Runs ----------------
+$("start").onclick = async () => {
+  const dry = $("dryRun").checked;
+  if (!dry && !confirm("Start a real run? A browser will open to fill applications. You'll still approve each Submit here.")) return;
+  const r = await post("/api/run", { dry_run: dry, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked });
+  if (r.ok) { offset = 0; $("out").textContent = ""; poll(); }
+};
+$("stop").onclick = () => post("/api/run/stop");
+$("inputForm").onsubmit = e => { e.preventDefault(); send($("inputText").value); $("inputText").value = ""; };
+
+async function send(text) { await post("/api/run/input", { text }); poll(); }
+
+const PROMPTS = {
+  submit: { title: "Ready to submit: review the browser window now",
+            help: "Check every field in the Chrome window, fix anything by hand and solve any CAPTCHA. Nothing is submitted unless you click Submit.",
+            buttons: [["Submit application", "y", "primary"], ["Abort, don't submit", "n", "danger"]] },
+  apply:  { title: "Open the browser and apply to this job?",
+            help: "Open the Resume and Cover letter links in the Jobs table first if you want to review them.",
+            buttons: [["Yes, apply", "y", "primary"], ["Skip this job", "n", ""], ["Stop the run", "q", "danger"]] },
+  ask:    { title: "The browser agent needs you",
+            help: "Type your answer below, or act in the browser window (log in, solve a CAPTCHA) and click Done.",
+            buttons: [["Done", "done", "primary"]] },
+};
+
+function showPrompt(kind, output) {
+  const box = $("prompt");
+  if (!kind) { box.style.display = "none"; box.dataset.kind = ""; return; }
+  const p = PROMPTS[kind];
+  box.className = kind; box.style.display = "block";
+  $("promptTitle").textContent = p.title; $("promptHelp").textContent = p.help;
+  // Show what the agent printed with the prompt (e.g. its summary of the form).
+  const markers = { submit: "READY TO SUBMIT", ask: "THE BROWSER AGENT NEEDS YOU", apply: "Open browser and apply?" };
+  const at = output.lastIndexOf(markers[kind]);
+  $("promptText").textContent = at >= 0 ? output.slice(at).replace(/^.*\n=+\n/, "").replace(/\n?> ?$/, "").trim() : "";
+  if (box.dataset.kind !== kind) {
+    box.dataset.kind = kind;
+    $("promptButtons").replaceChildren(...p.buttons.map(([label, val, cls]) => {
+      const b = el("button", { class: cls, text: label, type: "button" });
+      b.onclick = () => {
+        if (kind === "submit" && val === "y" && !confirm("Submit this application now?")) return;
+        box.dataset.kind = ""; send(val);
+      };
+      return b;
+    }));
+    if (kind === "ask") $("inputText").focus();
+    document.title = "⚠️ Action needed - Job Agent";
+  }
+}
+
+let pollTimer = null;
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const r = await (await fetch("/api/run?since=" + offset)).json();
+    const out = $("out");
+    const atBottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+    if (r.reset) out.textContent = "";
+    if (r.output) out.textContent += r.output;
+    offset = r.offset;
+    if (atBottom) out.scrollTop = out.scrollHeight;
+
+    $("start").disabled = r.running; $("stop").disabled = !r.running;
+    $("inputText").disabled = $("send").disabled = !r.running;
+    $("status").textContent = !r.exists ? "Idle" : r.running ? (r.prompt ? "Waiting for you" : "Running…")
+                              : `Finished (exit code ${r.exit_code})`;
+    showPrompt(r.prompt, out.textContent);
+    if (!r.prompt) document.title = "Job Agent Dashboard";
+    if (wasRunning && !r.running) loadJobs();
+    if (r.running) loadJobsThrottled();
+    wasRunning = r.running;
+    pollTimer = setTimeout(poll, r.running ? 700 : 3000);
+  } catch (e) {
+    $("status").textContent = "Dashboard server not reachable";
+    pollTimer = setTimeout(poll, 3000);
+  }
+}
+let lastJobsLoad = 0;
+function loadJobsThrottled() { if (Date.now() - lastJobsLoad > 5000) { lastJobsLoad = Date.now(); loadJobs(); } }
+
+loadJobs(); poll();
+</script>
+</body>
+</html>

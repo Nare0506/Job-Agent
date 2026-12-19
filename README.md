@@ -13,6 +13,8 @@ job-agent/
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── tailor.py                # Claude scoring/tailoring + reportlab PDF rendering
 ├── applier.py               # browser-use agent with the human approval gate
+├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
+├── templates/dashboard.html # Dashboard page
 ├── config.json              # Search terms, locations, score threshold, models
 ├── candidate_profile.example.json  # Template -> copy to candidate_profile.json (git-ignored)
 ├── master_resume.example.txt       # Template -> copy to master_resume.txt (git-ignored)
@@ -68,6 +70,27 @@ When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check th
 window, fix anything, solve any CAPTCHA, then type `y` to submit or anything else to abort.
 If the agent hits a login wall (e.g. LinkedIn Easy Apply) or an unknown question, it shows
 `THE BROWSER AGENT NEEDS YOU`: log in in the browser window or type the answer.
+
+## Dashboard
+
+```bash
+python dashboard.py           # opens http://127.0.0.1:8765 in your browser
+python dashboard.py --port 9000
+```
+
+The dashboard lists every job in `applications_log.csv` with its score, reason and status
+(search, filter by status / min score, click a column to sort), and links to the tailored
+resume and cover letter PDFs in `output/`. Start a run with the dry run, max apps and skip
+per-job prompt options, and watch its output live.
+
+The Submit approval gate still applies. When the agent is ready to submit, the run waits and
+the dashboard shows a **Ready to submit** panel with the agent's summary. Review the browser
+window, then click **Submit application** (or **Abort**). The per-job "apply?" question and
+the agent's "needs you" questions show up the same way, with a text box for answers.
+
+It listens on 127.0.0.1 only, and every action needs a per-launch token, so other machines
+and other websites can't start runs or answer prompts. Quitting the dashboard (Ctrl+C) stops
+any run it started.
 
 ## Log statuses
 
