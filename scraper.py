@@ -62,12 +62,26 @@ def _row_to_job(row: pd.Series) -> Job | None:
     )
 
 
+# Statuses that mean "nothing useful happened, try this job again on the next run".
+RETRYABLE_STATUSES = {"ERROR"}
+
+
 def load_processed_urls(log_path: Path) -> set[str]:
-    """URLs already written to applications_log.csv, so we never process a job twice."""
+    """
+    URLs already handled in applications_log.csv, so we never process a job twice.
+
+    A job whose latest row is ERROR (e.g. the API was out of credits) is not counted as
+    handled, so it is scored again the next time the search returns it.
+    """
     if not log_path.exists():
         return set()
+    latest: dict[str, str] = {}
     with log_path.open(newline="", encoding="utf-8") as f:
-        return {row["URL"].strip().lower() for row in csv.DictReader(f) if row.get("URL")}
+        for row in csv.DictReader(f):
+            url = (row.get("URL") or "").strip().lower()
+            if url:
+                latest[url] = (row.get("Status") or "").strip().upper()
+    return {url for url, status in latest.items() if status not in RETRYABLE_STATUSES}
 
 
 def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
