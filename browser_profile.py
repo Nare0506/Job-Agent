@@ -42,15 +42,64 @@ def profile_dir() -> Path:
     return path
 
 
+def _playwright_cache_dirs() -> list[Path]:
+    """Where Playwright downloads browsers (PLAYWRIGHT_BROWSERS_PATH, else the OS default)."""
+    dirs = []
+    custom = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if custom and custom != "0":
+        dirs.append(Path(custom).expanduser())
+    if sys.platform == "darwin":
+        dirs.append(Path.home() / "Library/Caches/ms-playwright")
+    elif sys.platform.startswith("win"):
+        dirs.append(Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "ms-playwright")
+    else:
+        dirs.append(Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "ms-playwright")
+    return dirs
+
+
+# Inside a chromium-<revision> folder. Newer Playwright ships Chrome for Testing, older ships Chromium.
+_PLAYWRIGHT_LAYOUTS = [
+    "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chrome-mac/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
+    "chrome-mac-x64/Chromium.app/Contents/MacOS/Chromium",
+    "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    "chrome-linux64/chrome",
+    "chrome-linux/chrome",
+    "chrome-win64/chrome.exe",
+    "chrome-win/chrome.exe",
+]
+
+
+def _revision(folder: Path) -> int:
+    try:
+        return int(folder.name.split("-", 1)[1])
+    except (IndexError, ValueError):
+        return -1
+
+
 def _playwright_chromium() -> str | None:
+    """Playwright's Chromium: the one this Playwright version expects, else the newest
+    chromium-* folder in its cache (it may have been downloaded by another Playwright version)."""
     try:
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as p:
             path = p.chromium.executable_path
-        return path if path and Path(path).is_file() else None
+        if path and Path(path).is_file():
+            return path
     except Exception:
-        return None
+        pass
+    for cache in _playwright_cache_dirs():
+        if not cache.is_dir():
+            continue
+        for folder in sorted(cache.glob("chromium-*"), key=_revision, reverse=True):
+            for rel in _PLAYWRIGHT_LAYOUTS:
+                exe = folder / rel
+                if exe.is_file():
+                    return str(exe)
+    return None
 
 
 def browser_executable() -> str:
