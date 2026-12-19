@@ -152,18 +152,50 @@ class Tailor:
     def _enforce_no_fabrication(self, app: TailoredApplication) -> TailoredApplication:
         """Deterministic safety net on top of the prompt rules."""
         master = _norm(self.master_resume)
+        master_words = set(master.split())
 
-        kept_skills = [s for s in app.skills if _norm(s) and _norm(s) in master]
-        dropped = set(app.skills) - set(kept_skills)
-        if dropped:
-            logger.warning("Dropped skills not found in master resume: %s", sorted(dropped))
+        kept_skills: list[str] = []
+        dropped_tokens: list[str] = []
+        for skill in app.skills:
+            # Grouped entries like "AWS (EC2, S3, IAM)" or "Ansible / AAP" are checked one
+            # token at a time, so a group survives as long as its parts are in the resume.
+            tokens = _skill_tokens(skill)
+            found = [t for t in tokens if _token_in_resume(t, master, master_words)]
+            dropped_tokens += [t for t in tokens if t not in found]
+            if not tokens or len(found) == len(tokens):
+                kept_skills.append(skill)          # everything checks out: keep the original wording
+            elif found:
+                kept_skills.append(", ".join(found))  # keep only the verified parts
+        if dropped_tokens:
+            logger.warning("Dropped skills not found in master resume: %s", sorted(set(dropped_tokens)))
         app.skills = kept_skills
 
-        kept_exp = [e for e in app.experience if _norm(e.company) in master]
+        kept_exp = [e for e in app.experience if _norm_loose(e.company) in _norm_loose(self.master_resume)]
         if len(kept_exp) != len(app.experience):
             logger.warning("Dropped experience entries whose company is not in the master resume")
         app.experience = kept_exp
         return app
+
+
+# Words that carry no factual claim on their own, so they never need to be "found".
+_FILLER = {"and", "or", "with", "the", "a", "an", "of", "for", "in", "on", "to", "via", "using",
+           "etc", "including", "plus", "cli", "design", "engineering", "management", "basics"}
+
+
+def _skill_tokens(skill: str) -> list[str]:
+    """Split a grouped skill string into individual skills: separators , / ( ) ; | & + and ' and '."""
+    parts = re.split(r"[,/;|()\[\]&]|\s\+\s|\band\b|\s-\s", skill, flags=re.IGNORECASE)
+    return [p.strip(" .:-") for p in parts if _norm_loose(p) and set(_norm_loose(p).split()) - _FILLER]
+
+
+def _token_in_resume(token: str, master: str, master_words: set[str]) -> bool:
+    """True if the skill phrase appears in the resume, or every meaningful word of it does."""
+    loose_token = _norm_loose(token)
+    if re.search(rf"(?<![a-z0-9]){re.escape(loose_token)}(?![a-z0-9])", _norm_loose(master)):
+        return True
+    words = [w for w in loose_token.split() if w not in _FILLER]
+    loose_words = set(_norm_loose(master).split())
+    return bool(words) and all(w in loose_words or w in master_words for w in words)
 
 
 def _job_block(job: Job) -> str:
@@ -175,6 +207,13 @@ def _job_block(job: Job) -> str:
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text.lower()).strip()
+
+
+def _norm_loose(text: str) -> str:
+    """Lowercase, punctuation to spaces (keeping + # . inside words like C++, C#, Node.js)."""
+    text = re.sub(r"[^a-z0-9+#.]+", " ", text.lower())
+    text = re.sub(r"(?<![a-z0-9])\.|\.(?![a-z0-9])", " ", text)  # drop sentence dots
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # --------------------------------------------------------------------------------------
