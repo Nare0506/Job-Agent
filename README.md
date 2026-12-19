@@ -1,0 +1,89 @@
+# Job Application Agent
+
+Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with Claude,
+tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
+the application in a visible browser with `browser-use`, **pausing for your terminal
+approval before Submit**. Every job is logged to `applications_log.csv`.
+
+## Folder structure
+
+```
+job-agent/
+├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
+├── scraper.py               # python-jobspy search + de-duplication
+├── tailor.py                # Claude scoring/tailoring + reportlab PDF rendering
+├── applier.py               # browser-use agent with the human approval gate
+├── config.json              # Search terms, locations, score threshold, models
+├── candidate_profile.example.json  # Template -> copy to candidate_profile.json (git-ignored)
+├── master_resume.example.txt       # Template -> copy to master_resume.txt (git-ignored)
+├── requirements.txt
+├── .env.example             # Copy to .env and add ANTHROPIC_API_KEY
+├── .gitignore
+├── output/                  # Generated PDFs (created automatically)
+└── applications_log.csv     # Created on first run
+```
+
+## Install
+
+```bash
+cd job-agent
+python3.11 -m venv .venv            # 3.11 or newer
+source .venv/bin/activate           # Windows: .venv\Scripts\activate
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# Download a Chromium for browser-use (skipped if Google Chrome is installed)
+python -m playwright install chromium
+# Linux only, if Chromium complains about missing libraries:
+# python -m playwright install --with-deps chromium
+
+# Credentials: sign in with `ant auth login`, or put your key in .env
+cp .env.example .env                # then edit ANTHROPIC_API_KEY
+```
+
+## Configure
+
+Your personal files are git-ignored, so they never reach GitHub. Create them from the templates:
+
+```bash
+cp candidate_profile.example.json candidate_profile.json
+cp master_resume.example.txt master_resume.txt
+```
+
+1. Replace the contents of `master_resume.txt` with your real resume (plain text). Everything Claude writes
+   must come from here, so put in every true skill, metric and project.
+2. Fill in `candidate_profile.json` with your real details.
+3. Edit `config.json`: `search_terms`, `locations`, `country_indeed`, `hours_old`.
+
+## Run
+
+```bash
+python main.py --dry-run      # first run: scrape, score, make PDFs, no browser. Review output/
+python main.py                # full run; asks before opening a browser for each job
+python main.py --max-apps 2   # cap applications per run
+python main.py --yes          # skip the per-job prompt (the Submit approval gate stays on)
+```
+
+When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check the browser
+window, fix anything, solve any CAPTCHA, then type `y` to submit or anything else to abort.
+If the agent hits a login wall (e.g. LinkedIn Easy Apply) or an unknown question, it shows
+`THE BROWSER AGENT NEEDS YOU`: log in in the browser window or type the answer.
+
+## Log statuses
+
+`SUBMITTED`, `NOT_SUBMITTED`, `APPROVED_UNCONFIRMED` (you approved but no confirmation page
+was seen; check by hand), `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
+`SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
+happen; means the model broke the rule).
+
+## Notes
+
+- `browser-use` 1.x drives Chromium over CDP rather than through Playwright's API.
+  Playwright is only used here to download the browser.
+- The approval gate relies on the browser agent calling the approval tool before Submit.
+  The code checks the outcome against your actual answer and flags any mismatch, but it
+  cannot physically block a click. Watch the window during your first few runs.
+- LinkedIn rate-limits scraping. If LinkedIn returns nothing, lower `results_per_search`
+  or run Indeed only.
+- Many job sites' terms prohibit automated applications. Use it on sites where that's
+  allowed, and keep the volume low.

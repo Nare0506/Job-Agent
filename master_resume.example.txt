@@ -1,0 +1,35 @@
+JANE DOE
+Austin, TX | jane.doe@example.com | +1-555-123-4567 | linkedin.com/in/janedoe | github.com/janedoe
+
+SUMMARY
+Backend engineer with 5 years of experience building Python services, data pipelines and REST APIs on AWS.
+
+SKILLS
+Languages: Python, SQL, JavaScript, Bash
+Frameworks: Django, FastAPI, Flask, Celery, pytest
+Data & Cloud: PostgreSQL, Redis, AWS (Lambda, S3, ECS, RDS), Docker, Terraform, Airflow
+Practices: CI/CD (GitHub Actions), microservices, code review, Agile/Scrum
+
+EXPERIENCE
+
+Senior Software Engineer | Acme Analytics | Austin, TX | Jan 2022 - Present
+- Designed and built a FastAPI service that serves 2M+ requests/day with p95 latency under 120 ms.
+- Migrated nightly batch jobs from cron to Airflow, cutting pipeline failures by 60%.
+- Led a team of 3 engineers to deliver a customer-facing reporting API on schedule.
+- Introduced pytest-based contract tests, raising service test coverage from 45% to 85%.
+
+Software Engineer | BrightCart | Remote | Jun 2019 - Dec 2021
+- Built Django REST endpoints for checkout and inventory used by 300k monthly active users.
+- Reduced PostgreSQL query time on the orders dashboard by 70% through indexing and query rewrites.
+- Containerized 12 services with Docker and deployed them to AWS ECS using Terraform.
+- Automated deployments with GitHub Actions, shrinking release time from 2 hours to 15 minutes.
+
+EDUCATION
+B.S. Computer Science | University of Texas at Austin | 2019
+
+PROJECTS
+- Open-source contributor to a popular FastAPI pagination library (15 merged PRs).
+- Built a personal job-tracking CLI in Python with SQLite and Rich.
+
+CERTIFICATIONS
+- AWS Certified Developer - Associate (2023)

@@ -1,0 +1,17 @@
+# Secrets
+.env
+
+# Your personal data (copy the *.example files to create these)
+candidate_profile.json
+master_resume.txt
+master_resume.json
+
+# Generated
+output/
+applications_log.csv
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc

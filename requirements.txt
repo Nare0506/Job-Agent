@@ -1,0 +1,20 @@
+# Python 3.11+ required (browser-use 1.x needs >=3.11)
+
+# Claude API (resume scoring + tailoring)
+anthropic>=2.23.0
+
+# Browser automation agent. The [anthropic] extra lets it drive the browser with Claude.
+# browser-use 1.x talks to Chromium over CDP; we only use Playwright to download a Chromium binary.
+browser-use[anthropic]>=1.0.12
+playwright>=1.49
+
+# Job scraping (LinkedIn, Indeed, ...)
+python-jobspy>=1.5.0
+pandas>=2.1
+
+# PDF rendering (pure Python, no system libraries needed, unlike weasyprint)
+reportlab>=4.2
+
+# Data models + .env loading
+pydantic>=2.7
+python-dotenv>=1.0
