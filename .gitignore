@@ -15,3 +15,9 @@ applications_log.csv
 venv/
 __pycache__/
 *.pyc
+
+# Saved browser profile (site logins) and portal sync results
+browser_profile/
+portal_applications.csv
+portal_applications.tmp
+portal_sync_state.json

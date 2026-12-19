@@ -13,6 +13,8 @@ job-agent/
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── tailor.py                # Claude scoring/tailoring + reportlab PDF rendering
 ├── applier.py               # browser-use agent with the human approval gate
+├── portals.py               # Log in to job sites once, then sync your submitted applications
+├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
 ├── templates/dashboard.html # Dashboard page
 ├── config.json              # Search terms, locations, score threshold, models
@@ -22,7 +24,9 @@ job-agent/
 ├── .env.example             # Copy to .env and add ANTHROPIC_API_KEY
 ├── .gitignore
 ├── output/                  # Generated PDFs (created automatically)
-└── applications_log.csv     # Created on first run
+├── applications_log.csv     # Created on first run
+├── browser_profile/         # Your job site logins (git-ignored, created by portals.py login)
+└── portal_applications.csv  # Applications synced from the job sites (git-ignored)
 ```
 
 ## Install
@@ -94,6 +98,58 @@ the agent's "needs you" questions show up the same way, with a text box for answ
 It listens on 127.0.0.1 only, and every action needs a per-launch token, so other machines
 and other websites can't start runs or answer prompts. Quitting the dashboard (Ctrl+C) stops
 any run it started.
+
+## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
+
+OfferPilot can show every application you've submitted on those five sites, in one table.
+
+**1. Log in once.**
+
+```bash
+python portals.py login        # or click "Log in to job sites" in the dashboard
+```
+
+A Chrome window opens with a tab for each site's sign-in page. It's a separate Chrome
+profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
+to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
+never sees or stores your passwords; the sites only leave their usual login cookies in that
+profile. Quit that Chrome window (Cmd+Q) when you're done.
+
+**2. Sync.**
+
+```bash
+python portals.py sync                     # or click "Sync now" in the dashboard
+python portals.py sync --portal linkedin   # one site only
+python portals.py list                     # print what's been synced
+```
+
+A Chrome window opens on the same profile and visits each site's applied jobs page. Claude
+reads the page text and returns company, title, location, date applied, status and link,
+saved to `portal_applications.csv`. Each row must appear in the page text (made-up rows are
+dropped). Running sync again updates statuses ("Viewed", "Not selected", ...) and adds new
+applications.
+
+**Read-only.** Sync never types, never submits a form, and never clicks Apply, Withdraw,
+Message or anything like them: the only clicks it makes are on "My Jobs", "Applied",
+"Next" and "Show more" style links, and every click is checked against a deny list. It reads
+up to 3 pages per site with pauses in between, because these sites restrict automation. Run
+it a few times a week, not in a loop.
+
+**Per site status.** The dashboard shows a box per site: *Synced*, *Not logged in* (log in
+again; sites expire sessions every few weeks), *Security check* (open the site in the login
+window and pass it), or *Page not found* (the site moved its applied jobs page). For the last
+one, override the steps in `config.json`, for example:
+
+```json
+"portals": {"sites": {"dice": {"steps": [{"goto": "https://www.dice.com/..."}, {"click": ["Applied Jobs"]}]}}}
+```
+
+Settings in `config.json` under `"portals"`: `enabled` (which sites), `model` (the Claude
+model that reads pages, default `claude-haiku-5-5`), `max_pages_per_site` and `headless`.
+
+**The applier uses the same profile,** so it's already logged in when it opens LinkedIn Easy
+Apply or Dice. Only one window can use the profile at a time: close the login window before
+you sync or apply, and don't sync during an application run.
 
 ## Errors and retries
 
