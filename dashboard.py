@@ -227,9 +227,18 @@ def _cleanup() -> None:
 # --------------------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------------------
+def agent_name() -> str:
+    """The name shown in the dashboard. Change "agent_name" in config.json to rename it."""
+    try:
+        name = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8")).get("agent_name", "")
+    except Exception:
+        name = ""
+    return str(name).strip() or "Job Agent"
+
+
 @app.get("/")
 def index():
-    return render_template("dashboard.html", token=TOKEN)
+    return render_template("dashboard.html", token=TOKEN, name=agent_name())
 
 
 @app.get("/api/jobs")
@@ -328,7 +337,7 @@ def main() -> None:
     args = parser.parse_args()
 
     url = f"http://{HOST}:{args.port}"
-    print(f"Job agent dashboard: {url}  (Ctrl+C to quit)")
+    print(f"{agent_name()} dashboard: {url}  (Ctrl+C to quit)")
     if not args.no_browser:
         import webbrowser
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

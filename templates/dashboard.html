@@ -3,66 +3,98 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Job Agent Dashboard</title>
+<title>{{ name }}</title>
 <style>
   :root {
-    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
-    --accent: #2f6fed; --good: #12805c; --warn: #b54708; --bad: #c0362c;
+    --bg: #f4f6fb; --card: #fff; --text: #1b2033; --muted: #5f6b85; --line: #e3e7f0;
+    --accent: #5b5bf0; --accent2: #c94fd6;
+    --green: #0f9d6b; --amber: #d97706; --red: #dc3b4b; --blue: #2f7ae5; --purple: #7c4dde; --teal: #0e9aa7; --pink: #d6457a; --slate: #64748b;
+    --tint: 12%;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111418; --card: #1a1e24; --text: #e6e8eb; --muted: #98a2b3; --line: #2c323b;
-            --accent: #6b9bff; --good: #3ccb8f; --warn: #f5a524; --bad: #ff6b5e; }
+    :root { --bg: #0f1220; --card: #181c2e; --text: #e8eaf3; --muted: #9aa3bd; --line: #2a3048;
+            --accent: #8b8bff; --accent2: #e07ae9;
+            --green: #34d399; --amber: #fbbf24; --red: #fb7185; --blue: #60a5fa; --purple: #a78bfa; --teal: #2dd4bf; --pink: #f472b6; --slate: #94a3b8;
+            --tint: 18%; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          background: var(--bg); color: var(--text); }
-  header { padding: 16px 24px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line);
-           background: var(--card); }
-  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  header { padding: 18px 24px; display: flex; align-items: center; gap: 12px; color: #fff;
+           background: linear-gradient(120deg, #4f46e5 0%, #9333ea 55%, #db2777 100%); }
+  header .logo { font-size: 26px; line-height: 1; }
+  header .brand { flex: 1; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  header .tagline { font-size: 12.5px; opacity: .85; }
+  header button { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.35); color: #fff; }
+  header button:hover { background: rgba(255,255,255,.26); }
   main { padding: 20px 24px; display: grid; gap: 20px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  .card h2 { margin: 0 0 12px; font-size: 15px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+          box-shadow: 0 1px 2px rgba(20,25,60,.05); }
+  .card h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .card h2::before { content: ""; width: 4px; height: 16px; border-radius: 2px;
+                     background: linear-gradient(var(--accent), var(--accent2)); }
   .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  .stats { display: flex; gap: 10px; flex-wrap: wrap; }
-  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 90px; }
-  .stat b { display: block; font-size: 20px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .stat { --c: var(--accent); border-radius: 10px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);
+          background: color-mix(in srgb, var(--c) var(--tint), var(--card)); border-left: 4px solid var(--c); }
+  .stat b { display: block; font-size: 22px; color: var(--c); }
   .stat span { color: var(--muted); font-size: 12px; }
-  button, .btn { font: inherit; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line);
+  button, .btn { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
                  background: var(--card); color: var(--text); cursor: pointer; text-decoration: none; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-  button:disabled { opacity: .5; cursor: default; }
-  input, select { font: inherit; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line);
+  button.primary { background: linear-gradient(120deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
+  button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  input, select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
                   background: var(--card); color: var(--text); }
+  input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 1px; }
   input[type=number] { width: 70px; }
+  input[type=checkbox] { accent-color: var(--accent); }
   label { display: inline-flex; gap: 6px; align-items: center; }
-  pre#out { background: #0d1117; color: #d1d5db; border-radius: 8px; padding: 12px; height: 340px;
+  pre#out { background: #0b0e1a; color: #d6dcf0; border-radius: 10px; padding: 12px; height: 340px; border: 1px solid #23284a;
             overflow: auto; margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
   table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  thead th { cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; white-space: nowrap;
+             background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
+  thead th:first-child { border-top-left-radius: 8px; } thead th:last-child { border-top-right-radius: 8px; }
+  tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  th.sorted { color: var(--accent); }
   th.sorted::after { content: " ▾"; } th.sorted.asc::after { content: " ▴"; }
   td.reason { max-width: 420px; color: var(--muted); }
   td.reason .notes { display: block; font-size: 12px; margin-top: 4px; }
-  .score { font-weight: 700; }
-  .score.hi { color: var(--good); } .score.mid { color: var(--warn); } .score.lo { color: var(--bad); }
-  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line);
-          white-space: nowrap; }
-  .pill.SUBMITTED { color: var(--good); border-color: var(--good); }
-  .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL, .pill.BLOCKED, .pill.LOGIN_REQUIRED { color: var(--bad); border-color: var(--bad); }
-  .pill.APPROVED_UNCONFIRMED, .pill.TAILORED_DRY_RUN { color: var(--warn); border-color: var(--warn); }
+  .score { --c: var(--slate); display: inline-block; min-width: 46px; text-align: center; font-weight: 700; padding: 1px 8px;
+           border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) calc(var(--tint) + 6%), transparent); }
+  .score.hi { --c: var(--green); } .score.mid { --c: var(--amber); } .score.lo { --c: var(--red); }
+  .pill { --c: var(--slate); display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+          white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) calc(var(--tint) + 4%), transparent);
+          border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); }
+  .pill.SUBMITTED { --c: var(--green); }
+  .pill.TAILORED_DRY_RUN { --c: var(--blue); }
+  .pill.APPROVED_UNCONFIRMED { --c: var(--amber); }
+  .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--purple); }
+  .pill.SKIPPED_LOW_SCORE { --c: var(--slate); }
+  .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
+  .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
   .muted { color: var(--muted); }
   a { color: var(--accent); }
-  #prompt { display: none; margin-top: 12px; border-radius: 10px; padding: 14px; border: 2px solid var(--accent); }
-  #prompt.submit { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  td a.file { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 12px; text-decoration: none; margin: 0 4px 4px 0;
+              background: color-mix(in srgb, var(--c) var(--tint), transparent); color: var(--c); }
+  td a.file.resume { --c: var(--teal); } td a.file.cover { --c: var(--purple); }
+  #prompt { display: none; margin-top: 12px; border-radius: 10px; padding: 14px; border: 2px solid var(--accent);
+            background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  #prompt.submit { border-color: var(--amber); background: color-mix(in srgb, var(--amber) 12%, transparent); }
   #prompt h3 { margin: 0 0 6px; font-size: 15px; }
   #prompt pre { white-space: pre-wrap; margin: 8px 0; font-size: 12.5px; max-height: 200px; overflow: auto; }
-  #status { font-weight: 600; }
+  #status { font-weight: 600; padding: 2px 10px; border-radius: 999px; --c: var(--slate);
+            color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  #status.running { --c: var(--blue); } #status.waiting { --c: var(--amber); } #status.done { --c: var(--green); } #status.failed { --c: var(--red); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Job Agent Dashboard</h1>
+  <div class="logo">🧭</div>
+  <div class="brand"><h1>{{ name }}</h1><div class="tagline">Finds, scores and applies to jobs for you. You approve every Submit.</div></div>
   <button id="openOutput">Open output folder</button>
   <button id="refresh">Refresh jobs</button>
 </header>
@@ -77,7 +109,7 @@
         <input type="checkbox" id="skipAsk"> Skip per-job prompt</label>
       <button class="primary" id="start">Start run</button>
       <button class="danger" id="stop" disabled>Stop</button>
-      <span id="status" class="muted">Idle</span>
+      <span id="status">Idle</span>
     </div>
 
     <div id="prompt">
@@ -117,6 +149,7 @@
 
 <script>
 const TOKEN = {{ token|tojson }};
+const NAME = {{ name|tojson }};
 const $ = id => document.getElementById(id);
 let jobs = [], sortKey = "date", sortAsc = false, offset = 0, wasRunning = false;
 
@@ -151,10 +184,14 @@ function renderStats() {
   const c = s => jobs.filter(j => j.status === s).length;
   const scored = jobs.filter(j => j.score !== null);
   const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) : "-";
-  const items = [["Jobs", jobs.length], ["Avg score", avg], ["Tailored (dry run)", c("TAILORED_DRY_RUN")],
-                 ["Submitted", c("SUBMITTED")], ["Low score", c("SKIPPED_LOW_SCORE")],
-                 ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT/.test(j.status)).length]];
-  $("stats").replaceChildren(...items.map(([l, v]) => el("div", { class: "stat" }, el("b", { text: String(v) }), el("span", { text: l }))));
+  const items = [["Jobs", jobs.length, "--accent"], ["Avg score", avg, "--teal"], ["Tailored (dry run)", c("TAILORED_DRY_RUN"), "--blue"],
+                 ["Submitted", c("SUBMITTED"), "--green"], ["Low score", c("SKIPPED_LOW_SCORE"), "--slate"],
+                 ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT/.test(j.status)).length, "--red"]];
+  $("stats").replaceChildren(...items.map(([l, v, c]) => {
+    const tile = el("div", { class: "stat" }, el("b", { text: String(v) }), el("span", { text: l }));
+    tile.style.setProperty("--c", `var(${c})`);
+    return tile;
+  }));
 }
 
 function renderJobs() {
@@ -178,8 +215,8 @@ function renderJobs() {
       : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo"), text: `${j.score}/10` });
     const title = j.url ? el("a", { href: j.url, target: "_blank", rel: "noopener noreferrer", text: j.title }) : el("span", { text: j.title });
     const files = el("td");
-    if (j.resume_pdf) files.append(el("a", { href: "/pdf/" + encodeURIComponent(j.resume_pdf), target: "_blank", text: "Resume" }));
-    if (j.cover_pdf) files.append(" · ", el("a", { href: "/pdf/" + encodeURIComponent(j.cover_pdf), target: "_blank", text: "Cover letter" }));
+    if (j.resume_pdf) files.append(el("a", { class: "file resume", href: "/pdf/" + encodeURIComponent(j.resume_pdf), target: "_blank", text: "📄 Resume" }));
+    if (j.cover_pdf) files.append(el("a", { class: "file cover", href: "/pdf/" + encodeURIComponent(j.cover_pdf), target: "_blank", text: "✉️ Cover letter" }));
     const reason = el("td", { class: "reason" }, el("span", { text: j.reason }));
     if (j.notes) reason.append(el("span", { class: "notes", text: j.notes }));
     return el("tr", {}, el("td", { class: "muted", text: j.date }), el("td", {}, score), el("td", { text: j.company }),
@@ -240,7 +277,7 @@ function showPrompt(kind, output) {
       return b;
     }));
     if (kind === "ask") $("inputText").focus();
-    document.title = "⚠️ Action needed - Job Agent";
+    document.title = "⚠️ Action needed - " + NAME;
   }
 }
 
@@ -260,8 +297,9 @@ async function poll() {
     $("inputText").disabled = $("send").disabled = !r.running;
     $("status").textContent = !r.exists ? "Idle" : r.running ? (r.prompt ? "Waiting for you" : "Running…")
                               : `Finished (exit code ${r.exit_code})`;
+    $("status").className = !r.exists ? "" : r.running ? (r.prompt ? "waiting" : "running") : r.exit_code === 0 ? "done" : "failed";
     showPrompt(r.prompt, out.textContent);
-    if (!r.prompt) document.title = "Job Agent Dashboard";
+    if (!r.prompt) document.title = NAME;
     if (wasRunning && !r.running) loadJobs();
     if (r.running) loadJobsThrottled();
     wasRunning = r.running;
