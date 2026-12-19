@@ -21,3 +21,7 @@ browser_profile/
 portal_applications.csv
 portal_applications.tmp
 portal_sync_state.json
+
+# Jobs whose browser never opened, retried on the next run
+pending_applications.json
+applications_log.tmp

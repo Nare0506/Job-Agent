@@ -63,15 +63,15 @@ def _row_to_job(row: pd.Series) -> Job | None:
 
 
 # Statuses that mean "nothing useful happened, try this job again on the next run".
-RETRYABLE_STATUSES = {"ERROR"}
+RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER"}
 
 
 def load_processed_urls(log_path: Path) -> set[str]:
     """
     URLs already handled in applications_log.csv, so we never process a job twice.
 
-    A job whose latest row is ERROR (e.g. the API was out of credits) is not counted as
-    handled, so it is scored again the next time the search returns it.
+    A job whose latest row is ERROR (e.g. the API was out of credits) or RETRY_BROWSER (the
+    browser couldn't be opened) is not counted as handled, so it is scored again the next time the search returns it.
     """
     if not log_path.exists():
         return set()

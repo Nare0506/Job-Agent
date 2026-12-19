@@ -113,7 +113,9 @@ A Chrome window opens with a tab for each site's sign-in page. It's a separate C
 profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
 to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
 never sees or stores your passwords; the sites only leave their usual login cookies in that
-profile. Quit that Chrome window (Cmd+Q) when you're done.
+profile. When you're done, click **Done** in the dashboard (or type `done` in the terminal):
+that quits the login window. On a Mac, closing the window with the red dot leaves Chrome
+running and still holding the profile.
 
 **2. Sync.**
 
@@ -148,10 +150,21 @@ Settings in `config.json` under `"portals"`: `enabled` (which sites), `model` (t
 model that reads pages, default `claude-haiku-5-5`), `max_pages_per_site` and `headless`.
 
 **The applier uses the same profile,** so it's already logged in when it opens LinkedIn Easy
-Apply or Dice. Only one window can use the profile at a time: close the login window before
-you sync or apply, and don't sync during an application run.
+Apply or Dice. Only one window can use the profile at a time. If the login window is still
+open when an application run starts, the run quits it for you (your logins are kept) before
+it scores anything. Don't sync during an application run.
+
+**Which site a job is from.** The Jobs table has a Site column: where the job was found
+(Indeed, LinkedIn, ...) and where the application opens. "applies on Indeed, login needed"
+means the agent applies inside Indeed, so you must be logged in to Indeed. "applies on
+company.com" means it goes to the employer's own site and needs no job-site login (the
+employer's site may still ask you to make an account; the agent will ask you in that case).
 
 ## Errors and retries
+
+If the browser can't be opened for a job, nothing is sent and it's logged as
+`RETRY_BROWSER`. The job and its PDFs are saved in `pending_applications.json`, and the next
+real run (not a dry run) tries it first, without searching or tailoring again.
 
 Jobs logged as `ERROR` are not treated as done: the next run scores them again if the
 search returns them. Use `--hours-old` (or the dashboard's Hours old box) to search far
