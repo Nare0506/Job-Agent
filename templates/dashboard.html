@@ -89,12 +89,19 @@
   #status { font-weight: 600; padding: 2px 10px; border-radius: 999px; --c: var(--slate);
             color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
   #status.running { --c: var(--blue); } #status.waiting { --c: var(--amber); } #status.done { --c: var(--green); } #status.failed { --c: var(--red); }
+  .pill.portal { --c: var(--slate); } .pill.portal.linkedin { --c: var(--blue); } .pill.portal.indeed { --c: var(--purple); }
+  .pill.portal.dice { --c: var(--red); } .pill.portal.monster { --c: var(--teal); } .pill.portal.ziprecruiter { --c: var(--green); }
+  .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-top: 12px; }
+  .site { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 12.5px; }
+  .site b { display: block; font-size: 13.5px; }
+  .site .ok { color: var(--green); } .site .bad { color: var(--red); } .site .warn { color: var(--amber); }
+  #prompt.login { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, transparent); }
 </style>
 </head>
 <body>
 <header>
   <div class="logo">🧭</div>
-  <div class="brand"><h1>{{ name }}</h1><div class="tagline">Finds, scores and applies to jobs for you. You approve every Submit.</div></div>
+  <div class="brand"><h1>{{ name }}</h1><div class="tagline">Finds, scores and applies to jobs for you, and tracks everything you've applied to. You approve every Submit.</div></div>
   <button id="openOutput">Open output folder</button>
   <button id="refresh">Refresh jobs</button>
 </header>
@@ -125,6 +132,32 @@
       <input id="inputText" placeholder="Type an answer for the agent and press Enter" style="flex:1" autocomplete="off" disabled>
       <button id="send" disabled>Send</button>
     </form>
+  </section>
+
+  <section class="card">
+    <h2>Applications on your job sites</h2>
+    <p class="muted" style="margin:0 0 10px">Everything you've applied to on LinkedIn, Indeed, Dice, Monster and ZipRecruiter.
+      Log in once (you type your passwords into the sites yourself), then Sync. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p>
+    <div class="row">
+      <button id="portalLogin">Log in to job sites</button>
+      <select id="syncPortal"><option value="">All sites</option></select>
+      <button class="primary" id="portalSync">Sync now</button>
+    </div>
+    <div class="sites" id="sites"></div>
+    <div class="row" style="margin:14px 0">
+      <input id="paSearch" placeholder="Search company, title, status" style="min-width:260px">
+      <select id="paPortal"><option value="">All sites</option></select>
+      <select id="paStatus"><option value="">All statuses</option></select>
+      <span class="muted" id="paCount"></span>
+    </div>
+    <table id="paTable">
+      <thead><tr>
+        <th data-pk="date">Applied</th><th data-pk="portal">Site</th><th data-pk="company">Company</th>
+        <th data-pk="title">Title</th><th data-pk="location">Location</th><th data-pk="status">Status</th><th data-pk="synced">Last synced</th>
+      </tr></thead>
+      <tbody id="paRows"></tbody>
+    </table>
+    <p class="muted" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to job sites", sign in to each site, quit that window, then click "Sync now".</p>
   </section>
 
   <section class="card">
@@ -225,12 +258,67 @@ function renderJobs() {
   }));
 }
 
+// ---------------- Applications on job sites ----------------
+let pa = { apps: [], state: {}, portals: {} }, paSort = "date", paAsc = false;
+async function loadPortalApps() {
+  pa = await (await fetch("/api/portal-apps")).json();
+  const names = Object.entries(pa.portals);
+  for (const id of ["syncPortal", "paPortal"]) {
+    const sel = $(id), cur = sel.value;
+    sel.replaceChildren(el("option", { value: "", text: "All sites" }), ...names.map(([k, n]) => el("option", { value: k, text: n })));
+    sel.value = cur;
+  }
+  const statuses = [...new Set(pa.apps.map(a => a.status))].sort();
+  const ss = $("paStatus"), cur = ss.value;
+  ss.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: s })));
+  ss.value = statuses.includes(cur) ? cur : "";
+  const RESULT = { applied_jobs: ["ok", "Synced"], no_applications: ["ok", "No applications"], login_required: ["bad", "Not logged in"],
+                   captcha_or_blocked: ["warn", "Security check"], other_page: ["warn", "Page not found"], error: ["bad", "Error"] };
+  $("sites").replaceChildren(...names.map(([k, n]) => {
+    const st = pa.state[k], count = pa.apps.filter(a => a.portal === k).length;
+    const [cls, label] = st ? (RESULT[st.result] || ["warn", st.result]) : ["muted", "Not synced yet"];
+    const box = el("div", { class: "site" }, el("b", { text: `${n} · ${count}` }), el("span", { class: cls, text: label }));
+    if (st) box.append(el("div", { class: "muted", text: st.last_sync }));
+    if (st && st.note) box.title = st.note;
+    return box;
+  }));
+  renderPortalApps();
+}
+function renderPortalApps() {
+  const q = $("paSearch").value.toLowerCase(), pf = $("paPortal").value, sf = $("paStatus").value;
+  let list = pa.apps.filter(a => (!q || [a.company, a.title, a.status, a.location].join(" ").toLowerCase().includes(q)) &&
+                                 (!pf || a.portal === pf) && (!sf || a.status === sf));
+  list.sort((a, b) => { const x = String(a[paSort]).toLowerCase(), y = String(b[paSort]).toLowerCase();
+                        return (x < y ? -1 : x > y ? 1 : 0) * (paAsc ? 1 : -1) || b.id - a.id; });
+  document.querySelectorAll("th[data-pk]").forEach(th => { th.classList.toggle("sorted", th.dataset.pk === paSort); th.classList.toggle("asc", paAsc); });
+  $("paCount").textContent = `${list.length} of ${pa.apps.length}`;
+  $("paEmpty").style.display = pa.apps.length ? "none" : "block";
+  $("paRows").replaceChildren(...list.map(a => {
+    const title = a.url ? el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", text: a.title }) : el("span", { text: a.title });
+    return el("tr", {}, el("td", { class: "muted", text: a.date || "-" }),
+              el("td", {}, el("span", { class: "pill portal " + a.portal, text: pa.portals[a.portal] || a.portal })),
+              el("td", { text: a.company }), el("td", {}, title), el("td", { class: "muted", text: a.location }),
+              el("td", {}, el("span", { class: "pill", text: a.status })), el("td", { class: "muted", text: a.synced }));
+  }));
+}
+document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
+  if (paSort === th.dataset.pk) paAsc = !paAsc; else { paSort = th.dataset.pk; paAsc = !["date", "synced"].includes(paSort); }
+  renderPortalApps();
+});
+["paSearch", "paPortal", "paStatus"].forEach(id => $(id).addEventListener("input", renderPortalApps));
+async function startPortal(action) {
+  const r = await post("/api/portals/" + action, { portal: action === "sync" ? $("syncPortal").value : "" });
+  if (r.ok) { offset = 0; $("out").textContent = ""; $("out").scrollIntoView({ behavior: "smooth", block: "center" }); poll(); }
+}
+$("portalLogin").onclick = () => startPortal("login");
+$("portalSync").onclick = () => startPortal("sync");
+
 document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
   if (sortKey === th.dataset.k) sortAsc = !sortAsc; else { sortKey = th.dataset.k; sortAsc = th.dataset.k !== "score" && th.dataset.k !== "date" ? true : false; }
   renderJobs();
 });
 ["search", "statusFilter", "minScore", "pdfOnly"].forEach(id => $(id).addEventListener("input", renderJobs));
-$("refresh").onclick = loadJobs;
+$("refresh").onclick = () => { loadJobs(); loadPortalApps(); };
 $("openOutput").onclick = () => post("/api/open-output");
 
 // ---------------- Runs ----------------
@@ -256,6 +344,9 @@ const PROMPTS = {
   ask:    { title: "The browser agent needs you",
             help: "Type your answer below, or act in the browser window (log in, solve a CAPTCHA) and click Done.",
             buttons: [["Done", "done", "primary"]] },
+  login:  { title: "Log in to your job sites in the browser window",
+            help: "Sign in to each site in the window that opened (your passwords go only to the sites). Then click Done here, or just quit that window.",
+            buttons: [["Done, I'm logged in", "done", "primary"]] },
 };
 
 function showPrompt(kind, output) {
@@ -265,7 +356,7 @@ function showPrompt(kind, output) {
   box.className = kind; box.style.display = "block";
   $("promptTitle").textContent = p.title; $("promptHelp").textContent = p.help;
   // Show what the agent printed with the prompt (e.g. its summary of the form).
-  const markers = { submit: "READY TO SUBMIT", ask: "THE BROWSER AGENT NEEDS YOU", apply: "Open browser and apply?" };
+  const markers = { submit: "READY TO SUBMIT", ask: "THE BROWSER AGENT NEEDS YOU", apply: "Open browser and apply?", login: "LOG IN TO YOUR JOB SITES" };
   const at = output.lastIndexOf(markers[kind]);
   $("promptText").textContent = at >= 0 ? output.slice(at).replace(/^.*\n=+\n/, "").replace(/\n?> ?$/, "").trim() : "";
   if (box.dataset.kind !== kind) {
@@ -295,14 +386,14 @@ async function poll() {
     offset = r.offset;
     if (atBottom) out.scrollTop = out.scrollHeight;
 
-    $("start").disabled = r.running; $("stop").disabled = !r.running;
+    $("start").disabled = $("portalLogin").disabled = $("portalSync").disabled = r.running; $("stop").disabled = !r.running;
     $("inputText").disabled = $("send").disabled = !r.running;
     $("status").textContent = !r.exists ? "Idle" : r.running ? (r.prompt ? "Waiting for you" : "Running…")
                               : `Finished (exit code ${r.exit_code})`;
     $("status").className = !r.exists ? "" : r.running ? (r.prompt ? "waiting" : "running") : r.exit_code === 0 ? "done" : "failed";
     showPrompt(r.prompt, out.textContent);
     if (!r.prompt) document.title = NAME;
-    if (wasRunning && !r.running) loadJobs();
+    if (wasRunning && !r.running) { loadJobs(); loadPortalApps(); }
     if (r.running) loadJobsThrottled();
     wasRunning = r.running;
     pollTimer = setTimeout(poll, r.running ? 700 : 3000);
@@ -314,7 +405,7 @@ async function poll() {
 let lastJobsLoad = 0;
 function loadJobsThrottled() { if (Date.now() - lastJobsLoad > 5000) { lastJobsLoad = Date.now(); loadJobs(); } }
 
-loadJobs(); poll();
+loadJobs(); loadPortalApps(); poll();
 </script>
 </body>
 </html>

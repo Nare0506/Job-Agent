@@ -9,6 +9,8 @@ What it does
 * Lists every job in applications_log.csv with its score, reason and status, with filters and sorting.
 * Opens the tailored resume / cover letter PDFs from output/.
 * Starts `main.py` runs (dry run, max apps, skip per-job prompt) and streams the live output.
+* Shows the applications you've submitted on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
+  (portal_applications.csv), with buttons to log in to those sites and to sync (portals.py).
 * Relays the agent's prompts to you. The Submit approval gate is NOT bypassed: when the agent
   is ready to submit, the run stops and waits, and the dashboard shows a "Ready to submit"
   panel. Nothing is submitted until you click "Submit" (which types `y` for you, exactly
@@ -53,7 +55,11 @@ PROMPT_MARKERS = [
     ("submit", "READY TO SUBMIT"),
     ("ask", "THE BROWSER AGENT NEEDS YOU"),
     ("apply", "Open browser and apply?"),
+    ("login", "LOG IN TO YOUR JOB SITES"),
 ]
+PORTAL_APPS_PATH = BASE_DIR / "portal_applications.csv"
+PORTAL_STATE_PATH = BASE_DIR / "portal_sync_state.json"
+PORTAL_NAMES = {"linkedin": "LinkedIn", "indeed": "Indeed", "dice": "Dice", "monster": "Monster", "ziprecruiter": "ZipRecruiter"}
 
 app = Flask(__name__, template_folder=str(BASE_DIR / "templates"))
 
@@ -155,7 +161,38 @@ def load_jobs() -> list[dict]:
 
 
 # --------------------------------------------------------------------------------------
-# Runs (main.py as a subprocess)
+# Applications on job sites (portal_applications.csv, written by portals.py sync)
+# --------------------------------------------------------------------------------------
+def load_portal_apps() -> list[dict]:
+    if not PORTAL_APPS_PATH.exists():
+        return []
+    apps = []
+    with PORTAL_APPS_PATH.open(newline="", encoding="utf-8") as f:
+        for i, row in enumerate(csv.DictReader(f)):
+            url = (row.get("URL") or "").strip()
+            apps.append({
+                "id": i,
+                "portal": row.get("Portal", ""),
+                "company": row.get("Company", ""),
+                "title": row.get("Title", ""),
+                "location": row.get("Location", ""),
+                "date": row.get("Date Applied", ""),
+                "status": row.get("Status", ""),
+                "url": url if url.startswith(("http://", "https://")) else "",
+                "synced": row.get("Last Synced", ""),
+            })
+    return apps
+
+
+def load_portal_state() -> dict:
+    try:
+        return json.loads(PORTAL_STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+# --------------------------------------------------------------------------------------
+# Runs (main.py / portals.py as a subprocess)
 # --------------------------------------------------------------------------------------
 class Run:
     def __init__(self, cmd: list[str]):
@@ -252,6 +289,35 @@ def api_jobs():
     return jsonify(load_jobs())
 
 
+@app.get("/api/portal-apps")
+def api_portal_apps():
+    return jsonify({"apps": load_portal_apps(), "state": load_portal_state(), "portals": PORTAL_NAMES})
+
+
+def _start_run(cmd: list[str]):
+    global current_run
+    with run_lock:
+        if current_run and current_run.running:
+            return jsonify({"error": "A run is already in progress. Wait for it to finish or stop it."}), 409
+        current_run = Run(cmd)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/portals/<action>")
+def api_portals(action: str):
+    """Start `portals.py login` or `portals.py sync` (optionally for one site)."""
+    require_token()
+    if action not in {"login", "sync"}:
+        abort(404)
+    cmd = [sys.executable, "-u", str(BASE_DIR / "portals.py"), action]
+    portal = str((request.get_json(silent=True) or {}).get("portal") or "")
+    if portal:
+        if portal not in PORTAL_NAMES:
+            return jsonify({"error": "Unknown job site."}), 400
+        cmd += ["--portal", portal]
+    return _start_run(cmd)
+
+
 @app.get("/pdf/<path:name>")
 def pdf(name: str):
     if not name.lower().endswith(".pdf"):
@@ -282,7 +348,6 @@ def api_run_status():
 
 @app.post("/api/run")
 def api_run_start():
-    global current_run
     require_token()
     body = request.get_json(silent=True) or {}
     cmd = [sys.executable, "-u", str(BASE_DIR / "main.py")]
@@ -298,11 +363,7 @@ def api_run_start():
         cmd.append("--yes")  # skips only the per-job prompt; the Submit gate always stays on
     if body.get("verbose"):
         cmd.append("--verbose")
-    with run_lock:
-        if current_run and current_run.running:
-            return jsonify({"error": "A run is already in progress."}), 409
-        current_run = Run(cmd)
-    return jsonify({"ok": True})
+    return _start_run(cmd)
 
 
 @app.post("/api/run/input")

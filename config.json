@@ -28,5 +28,21 @@
     "model": "claude-opus-5-5",
     "max_steps": 60,
     "max_applications_per_run": 5
+  },
+  "browser": {
+    "profile_dir": "browser_profile",
+    "executable_path": ""
+  },
+  "portals": {
+    "enabled": [
+      "linkedin",
+      "indeed",
+      "dice",
+      "monster",
+      "ziprecruiter"
+    ],
+    "model": "claude-haiku-5-5",
+    "max_pages_per_site": 3,
+    "headless": false
   }
 }

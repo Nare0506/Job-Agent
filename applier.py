@@ -29,6 +29,7 @@ from typing import Literal
 from browser_use import Agent, Browser, ChatAnthropic, Tools
 from pydantic import BaseModel
 
+from browser_profile import browser_executable, profile_dir, profile_in_use
 from scraper import Job
 
 logger = logging.getLogger(__name__)
@@ -143,10 +144,17 @@ async def apply_to_job(
     """
     state = {"approval_requested": False, "approved": False}
 
-    # A fresh, local, VISIBLE Chromium window (not a cloud browser), so you can watch and
-    # intervene. browser-use finds the Chromium that `playwright install chromium` downloaded,
-    # or your installed Google Chrome.
-    browser = Browser("chromium", headless=False)
+    # A local, VISIBLE browser window (not a cloud browser), so you can watch and intervene.
+    # It uses the saved profile from `python portals.py login`, so you're already logged in
+    # to LinkedIn, Indeed, Dice, Monster and ZipRecruiter.
+    if profile_in_use():
+        return "ERROR", "The saved browser profile is open in another window. Close it and run again."
+    browser = Browser(
+        "chromium",
+        headless=False,
+        user_data_dir=str(profile_dir()),
+        executable_path=browser_executable(),
+    )
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text),
