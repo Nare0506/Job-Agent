@@ -46,7 +46,9 @@ ANSWERS_LOG = BASE_DIR / "answers_log.csv"
 ANSWER_FIELDS = ["Date", "Company", "Title", "Question", "Answer", "Source", "Confidence", "Reason"]
 
 # Answers that depend on the job (essays, "why us") are never reused for another company.
-_JOB_SPECIFIC = re.compile(r"\b(why|interest|excite|motivat|cover letter|tell us|describe|about this|our company|this role|this position)\b", re.I)
+# The word stems (interest, excit, motivat) match every form: interested, excites, motivation...
+_JOB_SPECIFIC = re.compile(r"\b(why|interest\w*|excit\w*|motivat\w*|cover letter|tell us|describe|about this|our company|"
+                           r"this role|this position)\b", re.I)
 
 
 class Decision(BaseModel):

@@ -62,9 +62,14 @@ def job_identity(company: str, title: str) -> str:
 
 
 def _clean(value) -> str:
-    """Turn NaN / None / objects into a clean string."""
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    """Turn NaN / NA / NaT / None / objects into a clean string."""
+    if value is None:
         return ""
+    try:
+        if pd.isna(value):  # NaN, pd.NA (nullable string columns) and NaT (missing dates)
+            return ""
+    except (TypeError, ValueError):  # list-like values: pd.isna returns an array
+        pass
     return str(value).strip()
 
 

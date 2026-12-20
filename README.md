@@ -24,6 +24,8 @@ job-agent/
 ├── candidate_profile.example.json  # Template -> copy to candidate_profile.json (git-ignored)
 ├── master_resume.example.txt       # Template -> copy to master_resume.txt (git-ignored)
 ├── requirements.txt
+├── requirements-dev.txt     # + pytest, for the tests
+├── tests/                   # Automated tests (python -m pytest)
 ├── .env.example             # Copy to .env and add ANTHROPIC_API_KEY
 ├── .gitignore
 ├── output/                  # One folder per job with Your_Name_Resume.pdf + Your_Name_Cover_Letter.pdf
@@ -267,6 +269,21 @@ enough back to find them again. The dashboard shows only the latest row for each
 If the Claude API can't be used at all (credit balance too low, bad API key), the run
 stops at the first job with a `STOPPED:` message instead of failing every job, and the
 remaining jobs are not logged, so they're tried again once you fix it.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests cover every module: de-duplication in the scraper, the no-fabrication and fixed-roles
+guards in tailoring, PDF rendering, answer reuse and emailed codes, the Submit approval gate,
+the whole pipeline (dry run, full run, retries, API errors), the schedule, the portal sync's
+read-only rules, the browser profile lock and the dashboard's security checks. They never call
+the Claude API, a job site or your mailbox (network connections are blocked during tests), never
+open a browser, and never touch your real logs or profile: each test runs in a temporary folder.
+GitHub runs them on every push and pull request.
 
 ## Log statuses
 

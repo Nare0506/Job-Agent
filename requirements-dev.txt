@@ -1,0 +1,3 @@
+# Test tools (pip install -r requirements-dev.txt). Tests never call the Claude API, a job site or your mailbox.
+-r requirements.txt
+pytest>=8.0

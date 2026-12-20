@@ -33,3 +33,6 @@ runs_log.csv
 schedule_state.json
 schedule.lock
 logs/
+
+# Tests
+.pytest_cache/

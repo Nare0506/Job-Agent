@@ -392,10 +392,13 @@ def api_run_start():
     cmd = [sys.executable, "-u", str(BASE_DIR / "main.py")]
     if body.get("dry_run"):
         cmd.append("--dry-run")
-    max_apps = int(body.get("max_apps") or 0)
+    try:
+        max_apps = int(body.get("max_apps") or 0)
+        hours_old = int(body.get("hours_old") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Max apps and Hours old must be whole numbers."}), 400
     if max_apps > 0:
         cmd += ["--max-apps", str(max_apps)]
-    hours_old = int(body.get("hours_old") or 0)
     if hours_old > 0:
         cmd += ["--hours-old", str(hours_old)]
     if body.get("auto") and not body.get("dry_run"):
