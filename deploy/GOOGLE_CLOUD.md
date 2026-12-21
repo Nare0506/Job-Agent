@@ -77,6 +77,7 @@ ssh -i ~/.ssh/jobhunter jobhunter@YOUR.SERVER.IP
 Type `yes` the first time. You're on the server now. Run:
 
 ```bash
+sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/nare0506/job-agent.git
 cd job-agent
 bash deploy/setup_server.sh
