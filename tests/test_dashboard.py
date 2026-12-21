@@ -31,6 +31,17 @@ def test_page_renders_with_token_and_name(client):
     assert dashboard.TOKEN.encode() in r.data and b"Job Hunter" in r.data
 
 
+def test_page_uses_the_configured_match_threshold(client, sandbox):
+    import json
+    config = json.loads((sandbox / "config.json").read_text())
+    config["tailoring"]["min_match_score"] = 8
+    (sandbox / "config.json").write_text(json.dumps(config))
+    assert dashboard.min_match_score() == 8
+    assert b"const MIN_SCORE = 8;" in client.get("/").data
+    (sandbox / "config.json").write_text("not json")
+    assert dashboard.min_match_score() == 7
+
+
 def test_other_hosts_are_refused(client):
     assert client.get("/", headers={"Host": "evil.example.com"}).status_code == 403
     assert client.get("/", headers={"Host": "localhost:8765"}).status_code == 200

@@ -298,9 +298,18 @@ def agent_name() -> str:
     return str(name).strip() or "Job Hunter"
 
 
+def min_match_score() -> int:
+    """The score a job needs before the agent applies (config.json "tailoring.min_match_score")."""
+    try:
+        config = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8"))
+        return int(config.get("tailoring", {}).get("min_match_score", 7))
+    except Exception:
+        return 7
+
+
 @app.get("/")
 def index():
-    return render_template("dashboard.html", token=TOKEN, name=agent_name())
+    return render_template("dashboard.html", token=TOKEN, name=agent_name(), min_score=min_match_score())
 
 
 @app.get("/api/jobs")
