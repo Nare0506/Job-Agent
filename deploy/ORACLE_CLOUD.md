@@ -1,4 +1,4 @@
-# Run Job Hunter for free, around the clock
+# Run JobAstra for free, around the clock
 
 This puts the whole agent on a free Oracle Cloud server, so your Mac can sleep. At 4:00 and
 10:00 AM Eastern every day it searches for jobs, scores them, makes a tailored resume and cover
@@ -44,7 +44,7 @@ This lets the agent email you the results, and read the verification codes that 
 (Greenhouse, for example) email you while it applies.
 
 1. Turn on 2-Step Verification at https://myaccount.google.com/security if it isn't on.
-2. Go to https://myaccount.google.com/apppasswords, type a name such as `Job Hunter`, click
+2. Go to https://myaccount.google.com/apppasswords, type a name such as `JobAstra`, click
    **Create**, and copy the 16-letter password.
 
 ## 3. Create an Oracle Cloud account (10 minutes)

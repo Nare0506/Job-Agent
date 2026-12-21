@@ -1,4 +1,5 @@
 import csv
+import re
 import sys
 import time
 
@@ -28,7 +29,14 @@ def write_log(sandbox, rows):
 def test_page_renders_with_token_and_name(client):
     r = client.get("/")
     assert r.status_code == 200
-    assert dashboard.TOKEN.encode() in r.data and b"Job Hunter" in r.data
+    assert dashboard.TOKEN.encode() in r.data and b"<title>JobAstra</title>" in r.data
+
+
+def test_logo_files_linked_from_the_page_are_served(client):
+    paths = set(re.findall(r'(?:src|href)="(/static/[^"]+)"', client.get("/").get_data(as_text=True)))
+    assert paths == {"/static/jobastra-icon.svg", "/static/jobastra-icon-180.png"}
+    for path in paths:
+        assert client.get(path).status_code == 200
 
 
 def test_page_uses_the_configured_match_threshold(client, sandbox):

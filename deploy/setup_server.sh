@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup_server.sh - Run Job Hunter around the clock on a small Linux server (made for an
+# setup_server.sh - Run JobAstra around the clock on a small Linux server (made for an
 # Oracle Cloud Always Free or Google Cloud free tier Ubuntu VM; works on any Ubuntu/Debian server).
 #
 #   git clone https://github.com/nare0506/job-agent.git && cd job-agent && bash deploy/setup_server.sh
@@ -138,7 +138,7 @@ if [ "$MODE" = "apply" ]; then
   fi
   sudo tee /etc/systemd/system/job-agent-display.service >/dev/null <<UNIT
 [Unit]
-Description=Job Hunter virtual screen (Xvfb :99) for the browser
+Description=JobAstra virtual screen (Xvfb :99) for the browser
 
 [Service]
 User=${RUN_USER}
@@ -150,7 +150,7 @@ WantedBy=multi-user.target
 UNIT
   sudo tee /etc/systemd/system/job-agent-vnc.service >/dev/null <<UNIT
 [Unit]
-Description=Job Hunter screen over VNC (127.0.0.1:5900 only; reach it through an SSH tunnel)
+Description=JobAstra screen over VNC (127.0.0.1:5900 only; reach it through an SSH tunnel)
 After=job-agent-display.service
 Requires=job-agent-display.service
 
@@ -170,7 +170,7 @@ fi
 say "Installing the schedule (systemd timer, every 15 minutes)"
 sudo tee /etc/systemd/system/job-agent.service >/dev/null <<UNIT
 [Unit]
-Description=Job Hunter scheduled run check
+Description=JobAstra scheduled run check
 After=network-online.target ${AFTER_DISPLAY}
 Wants=network-online.target ${AFTER_DISPLAY}
 
@@ -184,7 +184,7 @@ ExecStart=${APP_DIR}/.venv/bin/python ${APP_DIR}/scheduler.py tick
 UNIT
 sudo tee /etc/systemd/system/job-agent.timer >/dev/null <<UNIT
 [Unit]
-Description=Check every 15 minutes whether a Job Hunter run is due
+Description=Check every 15 minutes whether a JobAstra run is due
 
 [Timer]
 OnCalendar=*:0/15
@@ -195,7 +195,7 @@ WantedBy=timers.target
 UNIT
 sudo tee /etc/systemd/system/job-agent-dashboard.service >/dev/null <<UNIT
 [Unit]
-Description=Job Hunter dashboard (127.0.0.1:8765, open it through an SSH tunnel)
+Description=JobAstra dashboard (127.0.0.1:8765, open it through an SSH tunnel)
 After=network-online.target ${AFTER_DISPLAY}
 Wants=${AFTER_DISPLAY}
 

@@ -1,4 +1,9 @@
-# Job Application Agent
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/jobastra-logo-dark.svg">
+  <img src="static/jobastra-logo-light.svg" alt="JobAstra" width="360">
+</picture>
+
+# JobAstra: job application agent
 
 Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with AI (Google
 Gemini's free tier by default, or Claude),
@@ -30,6 +35,7 @@ job-agent/
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
 ├── templates/dashboard.html # Dashboard page
+├── static/                  # JobAstra logo and app icon
 ├── config.json              # Search terms, locations, score threshold, models
 ├── candidate_profile.example.json  # Template -> copy to candidate_profile.json (git-ignored)
 ├── master_resume.example.txt       # Template -> copy to master_resume.txt (git-ignored)
@@ -220,7 +226,7 @@ python dashboard.py           # opens http://127.0.0.1:8765 in your browser
 python dashboard.py --port 9000
 ```
 
-To rename the agent, change `"agent_name"` at the top of `config.json` (default: Job Hunter).
+To rename the agent, change `"agent_name"` at the top of `config.json` (default: JobAstra).
 
 The dashboard lists every job in `applications_log.csv` with its score, reason and status
 (search, filter by status / min score, click a column to sort), and links to the tailored
@@ -245,7 +251,7 @@ any run it started.
 
 ## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
 
-Job Hunter can show every application you've submitted on those five sites, in one table.
+JobAstra can show every application you've submitted on those five sites, in one table.
 
 **1. Log in once.**
 

@@ -1,4 +1,4 @@
-# Run Job Hunter on Google Cloud's free tier
+# Run JobAstra on Google Cloud's free tier
 
 This puts the whole agent on a Google Cloud **e2-micro** server, so your Mac can sleep. At 4:00
 and 10:00 AM Eastern every day it finds jobs, tailors your resume and cover letter, applies, and
@@ -27,7 +27,7 @@ If you don't have them yet:
 1. Gemini: go to https://aistudio.google.com/apikey, click **Create API key**, and copy it
    (starts with `AIza`). Don't add billing to that Gemini project.
 2. Gmail: turn on 2-Step Verification at https://myaccount.google.com/security, then create an
-   app password at https://myaccount.google.com/apppasswords (name it `Job Hunter`) and copy the
+   app password at https://myaccount.google.com/apppasswords (name it `JobAstra`) and copy the
    16 letters.
 
 ## 2. Make an SSH key on your Mac (1 minute)
