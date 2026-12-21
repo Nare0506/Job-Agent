@@ -1,0 +1,208 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import applier
+from applier import RETRY_BROWSER, ApplicationOutcome, _build_tools, _task_prompt, apply_to_job
+
+
+class FakeDesk:
+    def __init__(self):
+        self.questions = []
+
+    def answer(self, question, options="", field_type=""):
+        self.questions.append((question, options, field_type))
+        return "Yes\n(confidence: high; resume)"
+
+
+def tools_by_name(state, auto, desk=None):
+    tools = _build_tools(state, desk or FakeDesk(), auto)
+    return {t.name: t.function for t in tools.functions}
+
+
+def new_state():
+    from datetime import datetime
+    return {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
+
+
+# ---- the custom browser tools ---------------------------------------------------------
+def test_interactive_submit_needs_a_typed_yes(monkeypatch):
+    state = new_state()
+    fns = tools_by_name(state, auto=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    assert fns["request_submit_approval"]("All filled").startswith("REJECTED")
+    assert state == {**state, "approval_requested": True, "approved": False, "summary": "All filled"}
+
+    monkeypatch.setattr("builtins.input", lambda prompt="": " Y ")
+    assert fns["request_submit_approval"]("All filled").startswith("APPROVED")
+    assert state["approved"] is True
+
+
+def test_auto_mode_approves_without_asking(monkeypatch):
+    state = new_state()
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("auto mode must not wait for input"))
+    fns = tools_by_name(state, auto=True)
+    assert fns["request_submit_approval"]("done").startswith("APPROVED")
+    assert state["approved"] is True
+    assert "ask_human" not in fns
+
+
+def test_interactive_mode_has_ask_human(monkeypatch):
+    fns = tools_by_name(new_state(), auto=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    assert fns["ask_human"]("Log in please") == "done"
+
+
+def test_answer_question_goes_to_the_answer_desk():
+    desk = FakeDesk()
+    fns = tools_by_name(new_state(), auto=True, desk=desk)
+    assert fns["answer_question"]("Do you know Docker?", "Yes | No", "radio").startswith("Yes")
+    assert desk.questions == [("Do you know Docker?", "Yes | No", "radio")]
+
+
+def test_email_code_auto_mode_without_imap_blocks():
+    fns = tools_by_name(new_state(), auto=True)
+    assert "blocked" in fns["get_email_verification_code"]("greenhouse")
+
+
+def test_email_code_interactive_asks_the_person(monkeypatch):
+    fns = tools_by_name(new_state(), auto=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "123456")
+    assert fns["get_email_verification_code"]() == "CODE: 123456"
+
+
+def test_email_code_read_from_inbox(monkeypatch):
+    monkeypatch.setenv("EMAIL_IMAP_USER", "u")
+    monkeypatch.setenv("EMAIL_IMAP_PASSWORD", "p")
+    monkeypatch.setattr(applier, "fetch_verification_code", lambda since, hint: "654321")
+    assert tools_by_name(new_state(), auto=True)["get_email_verification_code"]("gh") == "CODE: 654321"
+
+
+def test_task_prompt(job, profile, tmp_path):
+    p = _task_prompt(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "Dear team", auto=False)
+    assert "NEVER click the final Submit" in p
+    assert str((tmp_path / "r.pdf").resolve()) in p
+    assert "jane.doe@example.com" in p and "Dear team" in p
+    assert "ask_human" in p and "Nobody is at the keyboard" not in p
+    auto = _task_prompt(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "x", auto=True)
+    assert "Nobody is at the keyboard" in auto and "call ask_human" not in auto
+
+
+# ---- apply_to_job with a fake browser and agent -----------------------------------------
+class FakeBrowser:
+    instances = []
+    fail_start = False
+
+    def __init__(self, *args, **kwargs):
+        self.kwargs = kwargs
+        self.killed = False
+        FakeBrowser.instances.append(self)
+
+    async def start(self):
+        if FakeBrowser.fail_start:
+            raise RuntimeError("Chrome failed to start\nmore details")
+
+    async def kill(self):
+        self.killed = True
+
+
+def fake_agent(outcome, approve=None, crash=False, status="completed"):
+    """approve=None: the agent never asks for approval; True/False: it asks and the person answers."""
+
+    class FakeAgent:
+        def __init__(self, task, llm, browser, tools, output_model_schema, judge):
+            self.tools = {t.name: t.function for t in tools.functions}
+            assert output_model_schema is ApplicationOutcome and judge is False
+
+        async def run(self, max_steps):
+            if crash:
+                raise RuntimeError("CDP disconnected")
+            if approve is not None:
+                self.tools["request_submit_approval"]("summary")
+            return SimpleNamespace(structured_output=outcome, status=status, error=None)
+
+    return FakeAgent
+
+
+@pytest.fixture
+def run_apply(monkeypatch, job, profile, tmp_path):
+    FakeBrowser.instances.clear()
+    FakeBrowser.fail_start = False
+    monkeypatch.setattr(applier, "Browser", FakeBrowser)
+    monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model))
+    monkeypatch.setattr(applier, "AnswerDesk", lambda *a, **k: FakeDesk())
+    monkeypatch.setattr(applier, "free_profile", lambda: None)
+    monkeypatch.setattr(applier, "browser_executable", lambda: "/usr/bin/chrome")
+    monkeypatch.setattr(applier, "profile_dir", lambda: tmp_path / "profile")
+
+    def go(agent_cls, auto=False, answer="y"):
+        monkeypatch.setattr(applier, "Agent", agent_cls)
+        monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+        return asyncio.run(apply_to_job(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "letter", auto=auto))
+
+    return go
+
+
+def outcome(status, notes="ok"):
+    return ApplicationOutcome(status=status, notes=notes)
+
+
+def test_submitted_after_approval(run_apply):
+    assert run_apply(fake_agent(outcome("submitted"), approve=True)) == ("SUBMITTED", "ok")
+    b = FakeBrowser.instances[0]
+    assert b.kwargs["headless"] is False and b.kwargs["executable_path"] == "/usr/bin/chrome"
+    assert b.killed is False  # interactive: the window stays open for you
+
+
+def test_submitted_without_approval_is_flagged(run_apply):
+    assert run_apply(fake_agent(outcome("submitted"), approve=None))[0] == "SUBMITTED_WITHOUT_APPROVAL"
+
+
+def test_rejected_is_not_submitted_even_if_agent_says_submitted(run_apply):
+    assert run_apply(fake_agent(outcome("submitted"), approve=False), answer="n")[0] == "SUBMITTED_WITHOUT_APPROVAL"
+    assert run_apply(fake_agent(outcome("error"), approve=False), answer="n")[0] == "NOT_SUBMITTED"
+
+
+def test_approved_but_no_confirmation(run_apply):
+    assert run_apply(fake_agent(outcome("not_submitted"), approve=True))[0] == "APPROVED_UNCONFIRMED"
+
+
+def test_already_applied(run_apply):
+    status, notes = run_apply(fake_agent(outcome("not_submitted", "ALREADY_APPLIED on 12/01")))
+    assert status == "ALREADY_APPLIED"
+
+
+def test_login_required_passes_through(run_apply):
+    assert run_apply(fake_agent(outcome("login_required", "LinkedIn login wall"), approve=None), auto=True)[0] == "LOGIN_REQUIRED"
+
+
+def test_auto_mode_closes_browser(run_apply):
+    run_apply(fake_agent(outcome("submitted"), approve=True), auto=True)
+    assert FakeBrowser.instances[0].killed is True
+
+
+def test_agent_crash_is_error(run_apply):
+    status, notes = run_apply(fake_agent(None, crash=True))
+    assert status == "ERROR" and "CDP disconnected" in notes
+
+
+def test_agent_did_not_finish(run_apply):
+    status, notes = run_apply(fake_agent(None, status="max_steps"))
+    assert status == "ERROR" and "max_steps" in notes
+
+
+def test_browser_that_cannot_start_means_retry(run_apply, monkeypatch):
+    FakeBrowser.fail_start = True
+    monkeypatch.setattr(applier, "profile_in_use", lambda: False)
+    status, notes = run_apply(fake_agent(outcome("submitted")))
+    assert status == RETRY_BROWSER
+    assert "Chrome failed to start" in notes and "more details" not in notes
+    assert FakeBrowser.instances[0].killed is True
+
+
+def test_busy_profile_means_retry(run_apply, monkeypatch):
+    monkeypatch.setattr(applier, "free_profile", lambda: "Profile is open")
+    assert run_apply(fake_agent(outcome("submitted"))) == (RETRY_BROWSER, "Profile is open")
+    assert FakeBrowser.instances == []

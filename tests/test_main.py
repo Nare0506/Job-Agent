@@ -1,0 +1,247 @@
+import argparse
+import asyncio
+import csv
+import json
+
+import anthropic
+import httpx
+import pytest
+
+import main
+from conftest import make_job
+from tailor import BulletGroup, FitScore, RoleRewrite, SkillGroup, TailoredApplication
+
+
+def args(**kw):
+    base = dict(dry_run=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def log_rows(sandbox):
+    path = sandbox / "applications_log.csv"
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def api_error(cls, status, message):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    return cls(message, response=response, body=None)
+
+
+class FakeTailor:
+    """Scores jobs from a {company: score} dict and returns a small tailored application."""
+
+    scores: dict = {}
+    fail_scoring: Exception | None = None
+    fail_tailoring: Exception | None = None
+
+    def __init__(self, master_resume, model=""):
+        self.master_resume = master_resume
+
+    def score_job(self, job):
+        if FakeTailor.fail_scoring:
+            raise FakeTailor.fail_scoring
+        return FitScore(score=FakeTailor.scores.get(job.company, 8), reasoning=f"fit for {job.company}",
+                        matching_qualifications=[], missing_qualifications=[])
+
+    def tailor(self, job, name):
+        if FakeTailor.fail_tailoring:
+            raise FakeTailor.fail_tailoring
+        return TailoredApplication(
+            summary="Summary", skills=[SkillGroup(category="Cloud", items=["AWS"])],
+            experience=[RoleRewrite(role_id=0, header="Engineer | Acme | Jan 2022 - Present",
+                                    groups=[BulletGroup(heading="", bullets=["Did things"])])],
+            education=["B.S."], projects=[], certifications=[], cover_letter="Hello.\n\nBye.")
+
+
+@pytest.fixture
+def pipeline(monkeypatch):
+    """main.run() with the scraper, Claude and the browser replaced. Returns a controller."""
+    FakeTailor.scores = {}
+    FakeTailor.fail_scoring = FakeTailor.fail_tailoring = None
+    ctl = argparse.Namespace(jobs=[], applied=[], results={}, profile_busy=None)
+
+    async def fake_apply(job, profile, resume_pdf, cover_pdf, cover_text, **kw):
+        assert resume_pdf.is_file() and cover_pdf.is_file()
+        ctl.applied.append((job.company, kw["auto"]))
+        return ctl.results.get(job.company, ("SUBMITTED", "Confirmation page seen"))
+
+    monkeypatch.setattr(main, "Tailor", FakeTailor)
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log: list(ctl.jobs))
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    monkeypatch.setattr(main, "free_profile", lambda: ctl.profile_busy)
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail(f"unexpected prompt: {prompt}"))
+    ctl.run = lambda **kw: asyncio.run(main.run(args(**kw)))
+    return ctl
+
+
+def jobs(*companies):
+    return [make_job(company=c, url=f"https://www.indeed.com/viewjob?jk={c}", apply_url=f"https://{c}.com/apply",
+                     site="indeed") for c in companies]
+
+
+# ---- pipeline ------------------------------------------------------------------------
+def test_dry_run_scores_tailors_and_never_opens_a_browser(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    FakeTailor.scores = {"Beta": 3}
+    assert pipeline.run(dry_run=True) == 0
+    assert pipeline.applied == []
+    rows = log_rows(sandbox)
+    assert [(r["Company"], r["Status"], r["Match Score"]) for r in rows] == [
+        ("Alpha", "TAILORED_DRY_RUN", "8"), ("Beta", "SKIPPED_LOW_SCORE", "3")]
+    folder = sandbox / "output"
+    pdfs = sorted(p.name for p in folder.rglob("*.pdf"))
+    assert pdfs == ["Jane_Doe_Cover_Letter.pdf", "Jane_Doe_Resume.pdf"]
+    assert rows[0]["Notes"].startswith("PDF: ") and "/Jane_Doe_Resume.pdf" in rows[0]["Notes"]
+    assert rows[0]["Site"] == "indeed" and rows[0]["Apply URL"] == "https://Alpha.com/apply"
+
+
+def test_full_run_applies_and_respects_max_apps(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta", "Gamma")
+    assert pipeline.run(max_apps=2) == 0
+    assert [c for c, _ in pipeline.applied] == ["Alpha", "Beta"]
+    assert [r["Status"] for r in log_rows(sandbox)] == ["SUBMITTED", "SUBMITTED"]
+    assert main.RUN_SUBMITTED == ["Alpha - DevOps Engineer", "Beta - DevOps Engineer"]
+
+
+def test_auto_mode_uses_schedule_cap_and_passes_auto(pipeline, sandbox):
+    pipeline.jobs = jobs(*[f"C{i}" for i in range(12)])
+    assert pipeline.run(auto=True, yes=False) == 0
+    assert len(pipeline.applied) == 10  # config.json schedule.max_applications_per_run
+    assert all(auto for _, auto in pipeline.applied)
+
+
+def test_per_job_prompt_skip_and_quit(pipeline, sandbox, monkeypatch):
+    pipeline.jobs = jobs("Alpha", "Beta", "Gamma")
+    answers = iter(["n", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert pipeline.run(yes=False) == 0
+    assert pipeline.applied == []
+    assert [(r["Company"], r["Status"]) for r in log_rows(sandbox)] == [("Alpha", "SKIPPED_BY_USER")]
+
+
+def test_browser_that_wont_open_saves_job_for_next_run(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    pipeline.results = {"Alpha": ("RETRY_BROWSER", "Could not open the browser")}
+    assert pipeline.run() == 2
+    assert [c for c, _ in pipeline.applied] == ["Alpha"]  # stopped: Beta not tried
+    pending = json.loads((sandbox / "pending_applications.json").read_text())
+    assert [p["job"]["company"] for p in pending] == ["Alpha"]
+
+    # Next run: Alpha is retried first with the saved PDFs, without scoring it again.
+    pipeline.results = {}
+    pipeline.applied.clear()
+    FakeTailor.fail_scoring = AssertionError("Alpha must not be scored again")
+    pipeline.jobs = []
+    assert pipeline.run() == 0
+    assert [c for c, _ in pipeline.applied] == ["Alpha"]
+    assert not (sandbox / "pending_applications.json").exists()
+    assert [r["Status"] for r in log_rows(sandbox)] == ["RETRY_BROWSER", "SUBMITTED"]
+
+
+def test_pending_job_found_again_by_search_is_not_scored_twice(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha")
+    pipeline.results = {"Alpha": ("RETRY_BROWSER", "nope")}
+    pipeline.run()
+    pipeline.run(dry_run=True)  # dry runs don't retry pending jobs, and must skip them in the search too
+    assert [r["Status"] for r in log_rows(sandbox)] == ["RETRY_BROWSER"]
+
+
+def test_busy_profile_stops_before_any_api_call(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha")
+    pipeline.profile_busy = "Close the login window"
+    FakeTailor.fail_scoring = AssertionError("must not score")
+    assert pipeline.run() == 2
+    assert log_rows(sandbox) == []
+
+
+def test_scoring_error_is_logged_and_run_continues(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha")
+    FakeTailor.fail_scoring = RuntimeError("overloaded")
+    assert pipeline.run(dry_run=True) == 0
+    assert log_rows(sandbox)[0]["Status"] == "ERROR"
+
+
+def test_tailoring_error_is_logged(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha")
+    FakeTailor.fail_tailoring = RuntimeError("bad json")
+    pipeline.run(dry_run=True)
+    assert log_rows(sandbox)[0]["Status"] == "ERROR"
+    assert "Tailoring failed" in log_rows(sandbox)[0]["Notes"]
+
+
+def test_out_of_credits_stops_without_logging(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    FakeTailor.fail_scoring = api_error(anthropic.BadRequestError, 400, "Your credit balance is too low")
+    with pytest.raises(main.FatalAPIError, match="credit balance"):
+        pipeline.run(dry_run=True)
+    assert log_rows(sandbox) == []
+
+
+def test_no_new_jobs(pipeline, capsys):
+    assert pipeline.run(dry_run=True) == 0
+    assert "No new jobs found" in capsys.readouterr().out
+
+
+def test_hours_old_override(pipeline, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log: seen.update(cfg) or [])
+    pipeline.run(dry_run=True, hours_old=72)
+    assert seen["hours_old"] == 72
+
+
+def test_missing_profile(pipeline, sandbox):
+    (sandbox / "candidate_profile.json").unlink()
+    with pytest.raises(FileNotFoundError, match="candidate_profile.example.json"):
+        pipeline.run(dry_run=True)
+
+
+# ---- pieces --------------------------------------------------------------------------
+@pytest.mark.parametrize("exc,expected", [
+    (api_error(anthropic.BadRequestError, 400, "Your credit balance is too low"), "credit balance"),
+    (api_error(anthropic.AuthenticationError, 401, "invalid x-api-key"), "key was rejected"),
+    (api_error(anthropic.PermissionDeniedError, 403, "nope"), "refused access"),
+    (api_error(anthropic.BadRequestError, 400, "max_tokens too large"), None),
+    (RuntimeError("other"), None),
+])
+def test_fatal_api_reason(exc, expected):
+    reason = main.fatal_api_reason(exc)
+    assert (reason is None) if expected is None else (expected in reason)
+
+
+def test_log_upgrades_old_header(sandbox, job):
+    old = sandbox / "applications_log.csv"
+    old.write_text("Date,Company,Title,URL,Match Score,Status,Notes\n"
+                   "2026-01-01 10:00,Old,SRE,https://www.linkedin.com/jobs/view/9,8,SUBMITTED,x\n", encoding="utf-8")
+    main.log_application(job, 9, "SUBMITTED", "line1\nline2")
+    rows = log_rows(sandbox)
+    assert list(rows[0]) == main.LOG_FIELDS
+    assert rows[0]["Site"] == "linkedin"
+    assert rows[1]["Notes"] == "line1 line2"
+
+
+def test_pending_drops_entries_whose_pdfs_are_gone(sandbox, job):
+    pdf = sandbox / "r.pdf"
+    pdf.write_bytes(b"%PDF")
+    main.remember_pending(job, 8, "fit", pdf, pdf, "letter")
+    assert [i["job_obj"].key for i in main.load_pending()] == [job.key]
+    pdf.unlink()
+    assert main.load_pending() == []
+
+
+def test_record_run_and_report(sandbox, job, capsys):
+    main.log_application(job, 9, "SUBMITTED")
+    main.log_application(make_job(company="Beta", url="https://b"), 8, "LOGIN_REQUIRED")
+    main.log_application(make_job(company="Gamma", url="https://c"), 3, "SKIPPED_LOW_SCORE")
+    main.RUN_COUNTS["_new"] = 3
+    from datetime import datetime
+    row = main.record_run(args(auto=True), datetime.now(), "ok")
+    assert (row["Submitted"], row["Needs You"], row["Low Score"], row["Tailored"], row["Label"]) == (1, 1, 1, 2, "scheduled")
+    main.report()
+    out = capsys.readouterr().out
+    assert "Applications submitted today" in out and ": 1" in out
+    assert "Need you today" in out and "Beta - DevOps Engineer: LOGIN_REQUIRED" in out
+    assert "Latest runs" in out
