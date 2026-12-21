@@ -6,166 +6,278 @@
 <title>{{ name }}</title>
 <style>
   :root {
-    --bg: #fff7fb; --card: #fff; --text: #1d1838; --muted: #6b6488; --line: #ece6f7;
-    --accent: #7c3aed; --accent2: #ec4899; --accent3: #f97316;
-    --green: #059669; --amber: #d97706; --red: #e11d48; --blue: #2563eb; --purple: #7c3aed; --teal: #0891b2; --pink: #db2777; --slate: #64748b;
-    --tint: 14%;
-    --blob1: #ffd6e7; --blob2: #d9ccff; --blob3: #c7f1ff; --blob4: #ffe7c2;
+    --bg: #f4f6fb; --card: #ffffff; --card2: #f8f9fd; --text: #0f172a; --muted: #64748b; --line: #e6e9f2; --line2: #eef1f7;
+    --side1: #1e1b4b; --side2: #0f172a; --sidetext: #c7d2fe;
+    --indigo: #4f46e5; --violet: #7c3aed; --pink: #db2777; --orange: #ea580c; --amber: #d97706; --green: #059669;
+    --teal: #0d9488; --cyan: #0891b2; --blue: #2563eb; --red: #e11d48; --slate: #64748b;
+    --tint: 12%; --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 4px 16px rgba(15, 23, 42, .05);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #120d24; --card: #1c1636; --text: #f1edff; --muted: #a9a0cc; --line: #2f2752;
-            --accent: #a78bfa; --accent2: #f472b6; --accent3: #fb923c;
-            --green: #34d399; --amber: #fbbf24; --red: #fb7185; --blue: #60a5fa; --purple: #a78bfa; --teal: #22d3ee; --pink: #f472b6; --slate: #94a3b8;
-            --tint: 20%;
-            --blob1: #3b1240; --blob2: #24185a; --blob3: #0c2f46; --blob4: #3a2410; }
+    :root { --bg: #0b1020; --card: #121a2e; --card2: #0f1628; --text: #e8ecf8; --muted: #94a0bd; --line: #222c45; --line2: #1b2440;
+            --side1: #141235; --side2: #080c18; --sidetext: #a5b4fc;
+            --indigo: #818cf8; --violet: #a78bfa; --pink: #f472b6; --orange: #fb923c; --amber: #fbbf24; --green: #34d399;
+            --teal: #2dd4bf; --cyan: #22d3ee; --blue: #60a5fa; --red: #fb7185; --slate: #94a3b8;
+            --tint: 18%; --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 20px rgba(0, 0, 0, .25); }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text); min-height: 100vh;
-         background:
-           radial-gradient(900px 500px at 0% 0%, var(--blob1), transparent 60%),
-           radial-gradient(800px 500px at 100% 10%, var(--blob2), transparent 60%),
-           radial-gradient(900px 600px at 10% 100%, var(--blob3), transparent 60%),
-           radial-gradient(700px 500px at 100% 90%, var(--blob4), transparent 60%),
-           var(--bg);
-         background-attachment: fixed; }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body { margin: 0; font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--text);
+         background: var(--bg); -webkit-font-smoothing: antialiased; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6px; border-radius: 6px; background: var(--line2); }
 
-  /* Header: bold, slowly shifting rainbow gradient */
-  header { padding: 20px 28px; display: flex; align-items: center; gap: 14px; color: #fff; position: relative; overflow: hidden;
-           background: linear-gradient(110deg, #f97316, #ec4899, #8b5cf6, #3b82f6, #06b6d4, #ec4899, #f97316);
-           background-size: 300% 100%; animation: shift 18s ease-in-out infinite;
-           box-shadow: 0 6px 24px rgba(139, 92, 246, .35); }
-  @keyframes shift { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
-  @media (prefers-reduced-motion: reduce) { header { animation: none; } }
-  header .logo { font-size: 28px; line-height: 1; width: 50px; height: 50px; display: grid; place-items: center; border-radius: 16px;
-                 background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.45); box-shadow: inset 0 1px 0 rgba(255,255,255,.4); }
-  header .brand { flex: 1; }
-  header h1 { font-size: 24px; margin: 0; letter-spacing: .3px; font-weight: 800; text-shadow: 0 2px 10px rgba(0,0,0,.18); }
-  header .tagline { font-size: 13px; opacity: .92; }
-  header button { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.5); color: #fff; font-weight: 600; }
-  header button:hover { background: rgba(255,255,255,.3); }
+  /* ---------- Layout: sidebar + content ---------- */
+  .app { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100vh; }
+  aside { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 22px; padding: 22px 16px;
+          color: #fff; background: linear-gradient(180deg, var(--side1), var(--side2)); }
+  .brand { display: flex; gap: 12px; align-items: center; padding: 0 6px; }
+  .logo { width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 22px;
+          background: linear-gradient(135deg, #f97316, #ec4899 50%, #8b5cf6); box-shadow: 0 6px 18px rgba(236, 72, 153, .4); }
+  .brand h1 { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: .2px; line-height: 1.2; }
+  .brand small { color: var(--sidetext); font-size: 12px; opacity: .85; }
+  nav { display: grid; gap: 4px; }
+  nav .label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--sidetext); opacity: .6;
+               padding: 0 10px 6px; }
+  nav a { --c: #818cf8; display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 10px; color: #e0e7ff;
+          text-decoration: none; font-weight: 600; transition: background .15s; }
+  nav a:hover { background: rgba(255, 255, 255, .07); }
+  nav a.active { background: rgba(255, 255, 255, .12); box-shadow: inset 3px 0 0 var(--c); }
+  nav a .ico { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; font-size: 14px;
+               background: color-mix(in srgb, var(--c) 30%, transparent); }
+  nav a .n { margin-left: auto; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px;
+             background: rgba(255, 255, 255, .1); color: #e0e7ff; }
+  nav a .n:empty { display: none; }
+  aside .tools { display: grid; gap: 8px; margin-top: auto; }
+  aside .tools button { width: 100%; justify-content: flex-start; background: rgba(255, 255, 255, .06); color: #e0e7ff;
+                        border-color: rgba(255, 255, 255, .12); }
+  aside .tools button:hover { background: rgba(255, 255, 255, .12); }
+  .safety { font-size: 12px; line-height: 1.45; color: var(--sidetext); padding: 12px; border-radius: 12px;
+            background: rgba(129, 140, 248, .1); border: 1px solid rgba(129, 140, 248, .22); }
+  .safety b { color: #fff; display: block; margin-bottom: 2px; }
 
-  main { padding: 22px 28px; display: grid; gap: 22px; }
+  .content { padding: 26px 32px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-content: start; max-width: 1480px; width: 100%; }
+  .topbar { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  .topbar h2 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.01em; }
+  .topbar p { margin: 2px 0 0; color: var(--muted); }
+  .topbar .grow { flex: 1; }
+  .today { font-size: 13px; color: var(--muted); font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--card);
+           border: 1px solid var(--line); }
 
-  /* Cards: each section has its own color pair */
-  .card { --c1: var(--accent); --c2: var(--accent2); background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px;
-          position: relative; overflow: hidden; box-shadow: 0 8px 28px color-mix(in srgb, var(--c1) 14%, transparent); }
-  .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 5px; background: linear-gradient(90deg, var(--c1), var(--c2)); }
-  main > .card:nth-of-type(1) { --c1: #8b5cf6; --c2: #ec4899; }
-  main > .card:nth-of-type(2) { --c1: #0ea5e9; --c2: #10b981; }
-  main > .card:nth-of-type(3) { --c1: #f97316; --c2: #e11d48; }
-  .card h2 { margin: 2px 0 14px; font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 10px; }
-  .card h2::before { content: ""; width: 12px; height: 12px; border-radius: 4px; background: linear-gradient(135deg, var(--c1), var(--c2));
-                     box-shadow: 0 0 0 4px color-mix(in srgb, var(--c1) 20%, transparent); }
-  .card h2 { background: linear-gradient(90deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  /* ---------- Cards ---------- */
+  .card { --c: var(--indigo); background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px;
+          box-shadow: var(--shadow); }
+  #run { --c: var(--violet); } #sites-card { --c: var(--cyan); } #daily { --c: var(--green); } #jobs { --c: var(--orange); }
+  .card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .card-head .ico { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 11px; font-size: 18px;
+                    background: color-mix(in srgb, var(--c) var(--tint), transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+  .card-head h3 { margin: 0; font-size: 16.5px; font-weight: 750; }
+  .card-head p { margin: 1px 0 0; color: var(--muted); font-size: 13px; max-width: 820px; }
+  .card-head .grow { flex: 1; min-width: 200px; }
 
-  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px; border-radius: 12px;
+             background: var(--card2); border: 1px solid var(--line2); }
+  .toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+  .toolbar .push { margin-left: auto; display: flex; gap: 10px; align-items: center; }
 
-  /* Stat tiles: solid colorful gradients */
-  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .stat { border-radius: 14px; padding: 12px 16px; color: #fff; background: linear-gradient(135deg, var(--g1), var(--g2));
-          box-shadow: 0 6px 18px color-mix(in srgb, var(--g1) 35%, transparent); }
-  .stat b { display: block; font-size: 26px; font-weight: 800; }
-  .stat span { font-size: 12.5px; opacity: .92; font-weight: 600; }
-  .stat.g1 { --g1: #8b5cf6; --g2: #d946ef; } .stat.g2 { --g1: #06b6d4; --g2: #3b82f6; } .stat.g3 { --g1: #3b82f6; --g2: #6366f1; }
-  .stat.g4 { --g1: #10b981; --g2: #84cc16; } .stat.g5 { --g1: #64748b; --g2: #94a3b8; } .stat.g6 { --g1: #f43f5e; --g2: #f97316; }
+  /* ---------- Stat tiles ---------- */
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  .stat { --c: var(--indigo); position: relative; overflow: hidden; display: flex; gap: 12px; align-items: center; padding: 16px;
+          border-radius: 14px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .stat::after { content: ""; position: absolute; inset: auto 0 0 0; height: 3px; background: var(--c); opacity: .85; }
+  .stat i { font-style: normal; width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 19px;
+            background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  .stat b { display: block; font-size: 24px; font-weight: 800; line-height: 1.1; letter-spacing: -.01em; }
+  .stat span { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .stat.g1 { --c: var(--violet); } .stat.g2 { --c: var(--blue); } .stat.g3 { --c: var(--cyan); }
+  .stat.g4 { --c: var(--green); } .stat.g5 { --c: var(--slate); } .stat.g6 { --c: var(--orange); }
+  .content > .stats .stat { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .card .stats { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .card .stats .stat { box-shadow: none; background: var(--card2); }
+  .stat span { white-space: nowrap; }
 
-  button, .btn { font: inherit; padding: 7px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--c1, var(--accent)) 35%, var(--line));
-                 background: color-mix(in srgb, var(--c1, var(--accent)) 8%, var(--card)); color: var(--text); cursor: pointer; text-decoration: none;
-                 transition: transform .08s, box-shadow .15s; }
-  button:hover:not(:disabled) { box-shadow: 0 3px 10px color-mix(in srgb, var(--c1, var(--accent)) 25%, transparent); }
-  button.primary { background: linear-gradient(120deg, var(--c1, var(--accent)), var(--c2, var(--accent2))); border-color: transparent; color: #fff; font-weight: 700; }
-  button.danger { background: linear-gradient(120deg, #e11d48, #f97316); border-color: transparent; color: #fff; font-weight: 700; }
-  button:disabled { opacity: .45; cursor: default; }
-  input, select { font: inherit; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line);
-                  background: color-mix(in srgb, var(--c1, var(--accent)) 4%, var(--card)); color: var(--text); }
-  input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--c1, var(--accent)) 60%, transparent); outline-offset: 1px; }
-  input[type=number] { width: 70px; }
-  input[type=checkbox] { accent-color: var(--c1, var(--accent)); }
-  label { display: inline-flex; gap: 6px; align-items: center; }
+  /* ---------- Controls ---------- */
+  button, .btn { font: inherit; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
+                 border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; text-decoration: none;
+                 transition: background .15s, box-shadow .15s, border-color .15s; }
+  button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--c, var(--indigo)) 45%, var(--line));
+                                box-shadow: 0 2px 8px color-mix(in srgb, var(--c, var(--indigo)) 18%, transparent); }
+  button.primary { background: linear-gradient(135deg, #6366f1, #8b5cf6 55%, #d946ef); border-color: transparent; color: #fff;
+                   box-shadow: 0 4px 14px rgba(139, 92, 246, .35); }
+  #sites-card button.primary { background: linear-gradient(135deg, #0891b2, #0ea5e9); box-shadow: 0 4px 14px rgba(14, 165, 233, .3); }
+  button.danger { background: linear-gradient(135deg, #e11d48, #f43f5e); border-color: transparent; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; box-shadow: none; }
+  input, select { font: inherit; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid color-mix(in srgb, var(--c, var(--indigo)) 60%, transparent); outline-offset: 1px; }
+  input[type=number] { width: 72px; }
+  input[type=checkbox] { accent-color: var(--c, var(--indigo)); width: 15px; height: 15px; margin: 0; }
+  input.search { min-width: 260px; padding-left: 34px;
+                 background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m14 14-3.5-3.5'/%3E%3C/svg%3E") no-repeat 11px center; }
+  label { display: inline-flex; gap: 7px; align-items: center; font-weight: 500; }
+  label.chip { padding: 6px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+  label.chip:has(input:checked) { border-color: color-mix(in srgb, var(--c) 55%, transparent);
+                                  background: color-mix(in srgb, var(--c) var(--tint), var(--card)); }
+  .field { color: var(--muted); font-size: 13px; }
+  .count { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-left: auto; }
 
-  pre#out { background: #0d0a1f; color: #e4defc; border-radius: 12px; padding: 12px; height: 340px; border: 2px solid transparent;
-            background: linear-gradient(#0d0a1f, #0d0a1f) padding-box, linear-gradient(120deg, #8b5cf6, #ec4899, #f97316) border-box;
-            overflow: auto; margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
+  /* ---------- Live output ---------- */
+  .terminal { margin-top: 14px; border-radius: 14px; overflow: hidden; border: 1px solid #262a44; background: #0b0d1a;
+              box-shadow: 0 10px 30px rgba(15, 23, 42, .18); }
+  .terminal .bar { display: flex; align-items: center; gap: 7px; padding: 9px 14px; background: #14172b; color: #a5adcf;
+                   font-size: 12px; font-weight: 600; border-bottom: 1px solid #262a44; }
+  .terminal .bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .terminal .bar i:nth-child(1) { background: #ff5f57; } .terminal .bar i:nth-child(2) { background: #febc2e; }
+  .terminal .bar i:nth-child(3) { background: #28c840; margin-right: 8px; }
+  pre#out { margin: 0; padding: 14px 16px; height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #dfe3fb;
+            font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  pre#out:empty::before { content: "Output from the agent shows here when a run starts."; color: #6b7299; }
+  #inputForm { margin-top: 10px; }
 
-  table { width: 100%; border-collapse: separate; border-spacing: 0; }
-  th, td { text-align: left; padding: 10px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  thead tr { background: linear-gradient(90deg, var(--c1), var(--c2)); }
-  thead th { cursor: pointer; user-select: none; color: #fff; font-weight: 700; white-space: nowrap; border-bottom: 0; background: transparent; }
-  thead th:first-child { border-top-left-radius: 10px; } thead th:last-child { border-top-right-radius: 10px; }
-  tbody tr:nth-child(even) { background: color-mix(in srgb, var(--c1) 5%, transparent); }
-  tbody tr:hover { background: color-mix(in srgb, var(--c2) 12%, transparent); }
-  th.sorted { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
-  th.sorted::after { content: " ▾"; } th.sorted.asc::after { content: " ▴"; }
-  td.reason { max-width: 420px; color: var(--muted); }
-  td.reason .notes { display: block; font-size: 12px; margin-top: 4px; }
+  #status { --c: var(--slate); display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700; padding: 5px 12px;
+            border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent);
+            border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  #status.running { --c: var(--blue); } #status.waiting { --c: var(--amber); } #status.done { --c: var(--green); } #status.failed { --c: var(--red); }
+  #status.running::before, #status.waiting::before { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
 
-  .score { --c: var(--slate); display: inline-block; min-width: 50px; text-align: center; font-weight: 800; padding: 2px 9px;
-           border-radius: 999px; color: #fff; background: var(--c); }
-  .score.hi { --c: linear-gradient(120deg, #10b981, #22c55e); } .score.mid { --c: linear-gradient(120deg, #f59e0b, #f97316); }
-  .score.lo { --c: linear-gradient(120deg, #f43f5e, #e11d48); }
-  .pill { --c: var(--slate); display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
-          white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) calc(var(--tint) + 8%), transparent);
-          border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); }
+  #prompt { --pc: var(--violet); display: none; margin-top: 14px; border-radius: 14px; padding: 16px 18px;
+            border: 1px solid color-mix(in srgb, var(--pc) 45%, transparent); border-left: 5px solid var(--pc);
+            background: color-mix(in srgb, var(--pc) 9%, var(--card)); }
+  #prompt.submit { --pc: var(--amber); } #prompt.login { --pc: var(--blue); }
+  #prompt h3 { margin: 0 0 4px; font-size: 15.5px; }
+  #prompt pre { white-space: pre-wrap; margin: 10px 0; font-size: 12.5px; max-height: 200px; overflow: auto; padding: 10px 12px;
+                border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+  #prompt pre:empty { display: none; }
+
+  /* ---------- Tables ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 11px 12px; vertical-align: top; }
+  thead th { position: sticky; top: 0; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+             white-space: nowrap; background: var(--card2); border-bottom: 1px solid var(--line); user-select: none; }
+  thead th[data-k], thead th[data-pk] { cursor: pointer; }
+  thead th[data-k]:hover, thead th[data-pk]:hover { color: var(--text); }
+  th.sorted { color: var(--c); }
+  th.sorted::after { content: " ↓"; } th.sorted.asc::after { content: " ↑"; }
+  tbody tr { border-top: 1px solid var(--line2); }
+  tbody tr:first-child { border-top: 0; }
+  tbody tr:hover { background: color-mix(in srgb, var(--c) 5%, transparent); }
+  td.company { font-weight: 650; }
+  td.title { min-width: 150px; }
+  td.date small { display: block; font-size: 11.5px; opacity: .8; }
+  td.files { min-width: 0; }
+  td.files a.file { display: flex; width: max-content; }
+  td.reason { min-width: 180px; max-width: 360px; color: var(--muted); font-size: 13px; }
+  td.reason .notes { display: block; font-size: 12px; margin-top: 3px; opacity: .85; }
+  td.nowrap { white-space: nowrap; }
+  a { color: var(--c, var(--indigo)); font-weight: 600; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .muted { color: var(--muted); }
+  .empty { text-align: center; padding: 26px; color: var(--muted); }
+
+  .score { --c: var(--slate); display: inline-flex; align-items: center; gap: 8px; font-weight: 750; font-size: 13px; white-space: nowrap; }
+  .score .meter { width: 46px; height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .score .meter i { display: block; height: 100%; border-radius: 99px; background: var(--c); }
+  .score.hi { --c: var(--green); } .score.mid { --c: var(--amber); } .score.lo { --c: var(--red); }
+
+  .pill { --c: var(--slate); display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+          font-weight: 650; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
   .pill.SUBMITTED { --c: var(--green); }
   .pill.TAILORED_DRY_RUN { --c: var(--blue); }
-  .pill.APPROVED_UNCONFIRMED { --c: var(--amber); }
-  .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--purple); }
+  .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
+  .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
   .pill.SKIPPED_LOW_SCORE { --c: var(--slate); }
   .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
   .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
-  .pill.RETRY_BROWSER { --c: var(--amber); }
-  .site { font-weight: 700; } .site + .muted { display: block; font-size: 12px; margin-top: 3px; max-width: 220px; }
-  .muted { color: var(--muted); }
-  a { color: var(--c1, var(--accent)); font-weight: 600; }
-  td a.file { display: inline-block; padding: 2px 9px; border-radius: 8px; font-size: 12px; text-decoration: none; margin: 0 4px 4px 0;
-              background: color-mix(in srgb, var(--c) calc(var(--tint) + 6%), transparent); color: var(--c);
-              border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); }
-  td a.file.resume { --c: var(--teal); } td a.file.cover { --c: var(--purple); }
+  .pill.applied { --c: var(--teal); }
+  .pill.portal::before { display: none; }
+  .pill.portal.linkedin { --c: var(--blue); } .pill.portal.indeed { --c: var(--violet); } .pill.portal.dice { --c: var(--red); }
+  .pill.portal.monster { --c: var(--teal); } .pill.portal.ziprecruiter { --c: var(--green); }
 
-  #prompt { display: none; margin-top: 12px; border-radius: 12px; padding: 14px; border: 2px solid var(--accent);
-            background: color-mix(in srgb, var(--accent) 10%, transparent); }
-  #prompt.submit { border-color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
-  #prompt.login { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, transparent); }
-  #prompt h3 { margin: 0 0 6px; font-size: 15px; }
-  #prompt pre { white-space: pre-wrap; margin: 8px 0; font-size: 12.5px; max-height: 200px; overflow: auto; }
-  #status { font-weight: 700; padding: 3px 12px; border-radius: 999px; --c: var(--slate);
-            color: var(--c); background: color-mix(in srgb, var(--c) calc(var(--tint) + 6%), transparent);
-            border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); }
-  #status.running { --c: var(--blue); } #status.waiting { --c: var(--amber); } #status.done { --c: var(--green); } #status.failed { --c: var(--red); }
+  .site { font-weight: 650; } .site + .muted { display: block; font-size: 12px; margin-top: 2px; max-width: 200px; overflow-wrap: anywhere; }
+  td a.file { --c: var(--teal); display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 8px; font-size: 12px;
+              margin: 0 4px 4px 0; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  td a.file:hover { text-decoration: none; background: color-mix(in srgb, var(--c) calc(var(--tint) + 10%), transparent); }
+  td a.file.cover { --c: var(--violet); }
 
-  .pill.portal { --c: var(--slate); } .pill.portal.linkedin { --c: var(--blue); } .pill.portal.indeed { --c: var(--purple); }
-  .pill.portal.dice { --c: var(--red); } .pill.portal.monster { --c: var(--teal); } .pill.portal.ziprecruiter { --c: var(--green); }
-  .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 14px; }
-  .site { --c: var(--slate); border-radius: 12px; padding: 10px 14px; font-size: 12.5px; border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
-          border-left: 5px solid var(--c); background: color-mix(in srgb, var(--c) var(--tint), var(--card)); }
-  .site.linkedin { --c: var(--blue); } .site.indeed { --c: var(--purple); } .site.dice { --c: var(--red); }
-  .site.monster { --c: var(--teal); } .site.ziprecruiter { --c: var(--green); }
-  .site b { display: block; font-size: 14px; color: var(--c); }
-  .site .ok { color: var(--green); font-weight: 600; } .site .bad { color: var(--red); font-weight: 600; } .site .warn { color: var(--amber); font-weight: 600; }
+  /* ---------- Job site cards ---------- */
+  .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+  .sites .site { --c: var(--slate); display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; padding: 13px 14px;
+                 border-radius: 13px; font-size: 12.5px; font-weight: 500; background: var(--card2); border: 1px solid var(--line); }
+  .sites .site::before { content: attr(data-initial); grid-row: span 3; width: 38px; height: 38px; display: grid; place-items: center;
+                         border-radius: 11px; color: #fff; font-size: 16px; font-weight: 800; background: var(--c); }
+  .sites .site.linkedin { --c: #0a66c2; } .sites .site.indeed { --c: #6d28d9; } .sites .site.dice { --c: #e11d48; }
+  .sites .site.monster { --c: #0d9488; } .sites .site.ziprecruiter { --c: #16a34a; }
+  .sites .site b { font-size: 14px; font-weight: 750; color: var(--text); }
+  .sites .site b em { font-style: normal; color: var(--muted); font-weight: 600; }
+  .sites .site .ok { color: var(--green); font-weight: 650; } .sites .site .bad { color: var(--red); font-weight: 650; }
+  .sites .site .warn { color: var(--amber); font-weight: 650; }
+
+  /* ---------- Small screens ---------- */
+  @media (max-width: 980px) {
+    .app { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 14px 16px; gap: 12px; }
+    nav { display: flex; flex-wrap: wrap; } nav .label, .safety { display: none; }
+    aside .tools { margin: 0 0 0 auto; display: flex; } aside .tools button { width: auto; }
+    .content { padding: 18px 16px 30px; }
+    .today { display: none; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">🎯</div>
-  <div class="brand"><h1>{{ name }}</h1><div class="tagline">Finds, scores and applies to jobs for you, and tracks everything you've applied to. You approve every Submit.</div></div>
-  <button id="openOutput">Open output folder</button>
-  <button id="refresh">Refresh jobs</button>
-</header>
+<div class="app">
+<aside>
+  <div class="brand">
+    <div class="logo">🎯</div>
+    <div><h1>{{ name }}</h1><small>Job application agent</small></div>
+  </div>
+  <nav id="nav">
+    <div class="label">Workspace</div>
+    <a href="#overview" style="--c:#818cf8"><span class="ico">📊</span>Overview</a>
+    <a href="#run" style="--c:#a78bfa"><span class="ico">🚀</span>Run the agent</a>
+    <a href="#sites-card" style="--c:#22d3ee"><span class="ico">🌐</span>Job sites<span class="n" id="navSites"></span></a>
+    <a href="#daily" style="--c:#34d399"><span class="ico">🗓️</span>Daily runs<span class="n" id="navRuns"></span></a>
+    <a href="#jobs" style="--c:#fb923c"><span class="ico">💼</span>Jobs<span class="n" id="navJobs"></span></a>
+  </nav>
+  <div class="tools">
+    <div class="safety"><b>🔒 You stay in control</b>Nothing is submitted until you approve it, unless you start a fully automatic run.</div>
+    <button id="openOutput">📁 Open output folder</button>
+    <button id="refresh">🔄 Refresh data</button>
+  </div>
+</aside>
 
-<main>
-  <section class="card">
-    <h2>Run the agent</h2>
-    <div class="row">
-      <label><input type="checkbox" id="dryRun" checked> Dry run (score + PDFs, no browser)</label>
-      <label>Max apps <input type="number" id="maxApps" min="0" value="0" title="0 = use config.json"></label>
-      <label title="How far back to search. 0 = use config.json. Use e.g. 72 to retry jobs that errored earlier.">Hours old <input type="number" id="hoursOld" min="0" value="0"></label>
-      <label title="Skips only the 'Open browser and apply?' question. You still approve every Submit.">
+<main class="content">
+  <div class="topbar" id="overview">
+    <div class="grow">
+      <h2>Dashboard</h2>
+      <p>Finds, scores and applies to jobs for you, and tracks everything you've applied to. You approve every Submit.</p>
+    </div>
+    <span class="today" id="today"></span>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <section class="card" id="run">
+    <div class="card-head">
+      <div class="ico">🚀</div>
+      <div class="grow"><h3>Run the agent</h3><p>Search, score and tailor your resume for new jobs. Start with a dry run to review PDFs without applying.</p></div>
+      <div class="row">
+        <span id="status">Idle</span>
+        <button class="danger" id="stop" disabled>■ Stop</button>
+        <button class="primary" id="start">▶ Start run</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <label class="chip"><input type="checkbox" id="dryRun" checked> Dry run (score + PDFs, no browser)</label>
+      <label class="chip" title="Skips only the 'Open browser and apply?' question. You still approve every Submit.">
         <input type="checkbox" id="skipAsk"> Skip per-job prompt</label>
-      <label title="Like the scheduled runs: the agent answers every question and submits by itself.">
+      <label class="chip" title="Like the scheduled runs: the agent answers every question and submits by itself.">
         <input type="checkbox" id="autoRun"> Fully automatic</label>
-      <button class="primary" id="start">Start run</button>
-      <button class="danger" id="stop" disabled>Stop</button>
-      <span id="status">Idle</span>
+      <span class="sep"></span>
+      <label class="field">Max apps <input type="number" id="maxApps" min="0" value="0" title="0 = use config.json"></label>
+      <label class="field" title="How far back to search. 0 = use config.json. Use e.g. 72 to retry jobs that errored earlier.">Hours old <input type="number" id="hoursOld" min="0" value="0"></label>
     </div>
 
     <div id="prompt">
@@ -175,71 +287,89 @@
       <div class="row" id="promptButtons"></div>
     </div>
 
-    <pre id="out"></pre>
-    <form class="row" id="inputForm" style="margin-top:8px">
+    <div class="terminal">
+      <div class="bar"><i></i><i></i><i></i>Live output</div>
+      <pre id="out"></pre>
+    </div>
+    <form class="row" id="inputForm">
       <input id="inputText" placeholder="Type an answer for the agent and press Enter" style="flex:1" autocomplete="off" disabled>
       <button id="send" disabled>Send</button>
     </form>
   </section>
 
-  <section class="card">
-    <h2>Applications on your job sites</h2>
-    <p class="muted" style="margin:0 0 10px">Everything you've applied to on LinkedIn, Indeed, Dice, Monster and ZipRecruiter.
-      Log in once (you type your passwords into the sites yourself), then Sync. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p>
-    <div class="row">
-      <button id="portalLogin">Log in to job sites</button>
-      <select id="syncPortal"><option value="">All sites</option></select>
-      <button class="primary" id="portalSync">Sync now</button>
+  <section class="card" id="sites-card">
+    <div class="card-head">
+      <div class="ico">🌐</div>
+      <div class="grow"><h3>Applications on your job sites</h3>
+        <p>Everything you've applied to on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in once (you type your passwords into the sites yourself),
+          then Sync. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
+      <div class="row">
+        <button id="portalLogin">🔑 Log in to job sites</button>
+        <select id="syncPortal"><option value="">All sites</option></select>
+        <button class="primary" id="portalSync">⟳ Sync now</button>
+      </div>
     </div>
     <div class="sites" id="sites"></div>
-    <div class="row" style="margin:14px 0">
-      <input id="paSearch" placeholder="Search company, title, status" style="min-width:260px">
+    <div class="row" style="margin-bottom:12px">
+      <input id="paSearch" class="search" placeholder="Search company, title, status">
       <select id="paPortal"><option value="">All sites</option></select>
       <select id="paStatus"><option value="">All statuses</option></select>
-      <span class="muted" id="paCount"></span>
+      <span class="count" id="paCount"></span>
     </div>
-    <table id="paTable">
-      <thead><tr>
-        <th data-pk="date">Applied</th><th data-pk="portal">Site</th><th data-pk="company">Company</th>
-        <th data-pk="title">Title</th><th data-pk="location">Location</th><th data-pk="status">Status</th><th data-pk="synced">Last synced</th>
-      </tr></thead>
-      <tbody id="paRows"></tbody>
-    </table>
-    <p class="muted" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to job sites", sign in to each site, quit that window, then click "Sync now".</p>
+    <div class="table-wrap">
+      <table id="paTable">
+        <thead><tr>
+          <th data-pk="date">Applied</th><th data-pk="portal">Site</th><th data-pk="company">Company</th>
+          <th data-pk="title">Title</th><th data-pk="location">Location</th><th data-pk="status">Status</th><th data-pk="synced">Last synced</th>
+        </tr></thead>
+        <tbody id="paRows"></tbody>
+      </table>
+      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to job sites", sign in to each site, quit that window, then click "Sync now".</p>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>Daily runs</h2>
-    <p class="muted" style="margin:0 0 10px">Unattended runs at 4:00 and 10:00 AM Eastern (set up with <code>python scheduler.py install</code>).
-      Each run applies only to jobs no earlier run has seen.</p>
+  <section class="card" id="daily">
+    <div class="card-head">
+      <div class="ico">🗓️</div>
+      <div class="grow"><h3>Daily runs</h3>
+        <p>Unattended runs at 4:00 and 10:00 AM Eastern (set up with <code>python scheduler.py install</code>).
+          Each run applies only to jobs no earlier run has seen.</p></div>
+    </div>
     <div class="stats" id="runStats"></div>
-    <table style="margin-top:12px">
-      <thead><tr><th>Started</th><th>Run</th><th>Submitted</th><th>Needs you</th><th>New jobs</th><th>Already seen</th><th>Result</th><th>Submitted jobs</th></tr></thead>
-      <tbody id="runRows"></tbody>
-    </table>
-    <p class="muted" id="runsEmpty" style="display:none">No runs recorded yet.</p>
+    <div class="table-wrap" style="margin-top:14px">
+      <table>
+        <thead><tr><th>Started</th><th>Run</th><th>Submitted</th><th>Needs you</th><th>New jobs</th><th>Already seen</th><th>Result</th><th>Submitted jobs</th></tr></thead>
+        <tbody id="runRows"></tbody>
+      </table>
+      <p class="empty" id="runsEmpty" style="display:none">No runs recorded yet.</p>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>Jobs</h2>
-    <div class="stats" id="stats"></div>
-    <div class="row" style="margin:14px 0">
-      <input id="search" placeholder="Search company, title, reason" style="min-width:260px">
-      <select id="statusFilter"><option value="">All statuses</option></select>
-      <label>Min score <input type="number" id="minScore" min="0" max="10" value="0"></label>
-      <label><input type="checkbox" id="pdfOnly"> Has PDFs</label>
-      <span class="muted" id="count"></span>
+  <section class="card" id="jobs">
+    <div class="card-head">
+      <div class="ico">💼</div>
+      <div class="grow"><h3>Jobs</h3><p>Every job the agent has found, with its match score, why it scored that way, and the tailored PDFs.</p></div>
     </div>
-    <table>
-      <thead><tr>
-        <th data-k="date">Date</th><th data-k="score">Score</th><th data-k="company">Company</th>
-        <th data-k="title">Title</th><th data-k="site">Site</th><th data-k="status">Status</th><th data-k="reason">Reason / notes</th><th>Files</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <p class="muted" id="empty" style="display:none">No jobs yet. Start a dry run above to fill applications_log.csv.</p>
+    <div class="row" style="margin-bottom:12px">
+      <input id="search" class="search" placeholder="Search company, title, reason">
+      <select id="statusFilter"><option value="">All statuses</option></select>
+      <label class="field">Min score <input type="number" id="minScore" min="0" max="10" value="0"></label>
+      <label class="chip"><input type="checkbox" id="pdfOnly"> Has PDFs</label>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th data-k="date">Date</th><th data-k="score">Score</th><th data-k="company">Company</th>
+          <th data-k="title">Title</th><th data-k="site">Site</th><th data-k="status">Status</th><th data-k="reason">Reason / notes</th><th>Files</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty" style="display:none">No jobs yet. Start a dry run above to fill applications_log.csv.</p>
+    </div>
   </section>
 </main>
+</div>
 
 <script>
 const TOKEN = {{ token|tojson }};
@@ -266,6 +396,14 @@ function el(tag, attrs = {}, ...kids) {
 
 const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
 
+// Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
+const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored (dry run)", APPROVED_UNCONFIRMED: "Approved, unconfirmed",
+  NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by you", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
+  BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser" };
+const statusLabel = s => STATUS_LABELS[s] || (s || "").toLowerCase().replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+const stat = (cls, icon, value, label) => el("div", { class: "stat " + cls }, el("i", { text: icon }),
+  el("div", {}, el("b", { text: String(value) }), el("span", { text: label })));
+
 // ---------------- Daily runs ----------------
 async function loadRuns() {
   const d = await (await fetch("/api/runs")).json();
@@ -273,11 +411,11 @@ async function loadRuns() {
   const items = [["Submitted today", d.submitted_today],
                  ["Last run submitted", last ? last.Submitted : "-"],
                  ["Last run needs you", last ? last["Needs You"] : "-"]];
-  $("runStats").replaceChildren(...items.map(([l, v], i) =>
-    el("div", { class: "stat g" + [4, 2, 6][i] }, el("b", { text: String(v) }), el("span", { text: l }))));
+  $("runStats").replaceChildren(...items.map(([l, v], i) => stat("g" + [4, 2, 6][i], ["✅", "🕓", "🙋"][i], v, l)));
+  $("navRuns").textContent = d.runs.length || "";
   $("runRows").replaceChildren(...d.runs.map(r => el("tr", {},
     ...[r.Started, r.Label, r.Submitted, r["Needs You"], r["New Jobs"], r["Duplicates Skipped"], r.Result, r["Submitted Jobs"]]
-      .map(v => el("td", { text: v || "" })))));
+      .map((v, i) => el("td", { class: i < 2 ? "nowrap muted" : i === 7 ? "reason" : "", text: v || "" })))));
   $("runsEmpty").style.display = d.runs.length ? "none" : "";
 }
 
@@ -287,8 +425,9 @@ async function loadJobs() {
   jobs = await (await fetch("/api/jobs")).json();
   const statuses = [...new Set(jobs.map(j => j.status))].sort();
   const sel = $("statusFilter"), cur = sel.value;
-  sel.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: s })));
+  sel.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: statusLabel(s) })));
   sel.value = statuses.includes(cur) ? cur : "";
+  $("navJobs").textContent = jobs.length || "";
   renderStats(); renderJobs();
 }
 
@@ -299,8 +438,8 @@ function renderStats() {
   const items = [["Jobs", jobs.length], ["Avg score", avg], ["Tailored (dry run)", c("TAILORED_DRY_RUN")],
                  ["Submitted", c("SUBMITTED")], ["Low score", c("SKIPPED_LOW_SCORE")],
                  ["Needs attention", jobs.filter(j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status)).length]];
-  $("stats").replaceChildren(...items.map(([l, v], i) =>
-    el("div", { class: "stat g" + (i + 1) }, el("b", { text: String(v) }), el("span", { text: l }))));
+  const icons = ["💼", "⭐", "📝", "✅", "📉", "⚠️"];
+  $("stats").replaceChildren(...items.map(([l, v], i) => stat("g" + (i + 1), icons[i], v, l)));
 }
 
 function renderJobs() {
@@ -321,17 +460,18 @@ function renderJobs() {
   $("empty").style.display = jobs.length ? "none" : "block";
   $("rows").replaceChildren(...list.map(j => {
     const score = j.score === null ? el("span", { class: "muted", text: "-" })
-      : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo"), text: `${j.score}/10` });
+      : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo") },
+          el("span", { class: "meter" }, el("i", { style: `width:${Math.max(0, Math.min(10, j.score)) * 10}%` })), `${j.score}/10`);
     const title = j.url ? el("a", { href: j.url, target: "_blank", rel: "noopener noreferrer", text: j.title }) : el("span", { text: j.title });
-    const files = el("td");
+    const files = el("td", { class: "files" });
     if (j.resume_pdf) files.append(el("a", { class: "file resume", href: "/pdf/" + pdfPath(j.resume_pdf), target: "_blank", text: "📄 Resume" }));
     if (j.cover_pdf) files.append(el("a", { class: "file cover", href: "/pdf/" + pdfPath(j.cover_pdf), target: "_blank", text: "✉️ Cover letter" }));
     const reason = el("td", { class: "reason" }, el("span", { text: j.reason }));
     const site = el("td", { title: j.site_hint }, el("span", { class: "site", text: j.site_name }),
                     el("span", { class: "muted", text: j.needs_login === null ? "" : j.needs_login ? `applies on ${j.apply_where}, login needed` : `applies on ${j.apply_where}` }));
     if (j.notes) reason.append(el("span", { class: "notes", text: j.notes }));
-    return el("tr", {}, el("td", { class: "muted", text: j.date }), el("td", {}, score), el("td", { text: j.company }),
-              el("td", {}, title), site, el("td", {}, el("span", { class: "pill " + j.status, text: j.status })), reason, files);
+    return el("tr", {}, el("td", { class: "muted nowrap date" }, (j.date || "").slice(0, 10), el("small", { text: (j.date || "").slice(11) })), el("td", {}, score), el("td", { class: "company", text: j.company }),
+              el("td", { class: "title" }, title), site, el("td", {}, el("span", { class: "pill " + j.status, text: statusLabel(j.status), title: j.status })), reason, files);
   }));
 }
 
@@ -354,11 +494,13 @@ async function loadPortalApps() {
   $("sites").replaceChildren(...names.map(([k, n]) => {
     const st = pa.state[k], count = pa.apps.filter(a => a.portal === k).length;
     const [cls, label] = st ? (RESULT[st.result] || ["warn", st.result]) : ["muted", "Not synced yet"];
-    const box = el("div", { class: "site " + k }, el("b", { text: `${n} · ${count}` }), el("span", { class: cls, text: label }));
+    const box = el("div", { class: "site " + k, "data-initial": n.charAt(0) },
+                  el("b", {}, n + " ", el("em", { text: `· ${count}` })), el("span", { class: cls, text: label }));
     if (st) box.append(el("div", { class: "muted", text: st.last_sync }));
     if (st && st.note) box.title = st.note;
     return box;
   }));
+  $("navSites").textContent = pa.apps.length || "";
   renderPortalApps();
 }
 function renderPortalApps() {
@@ -372,10 +514,10 @@ function renderPortalApps() {
   $("paEmpty").style.display = pa.apps.length ? "none" : "block";
   $("paRows").replaceChildren(...list.map(a => {
     const title = a.url ? el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", text: a.title }) : el("span", { text: a.title });
-    return el("tr", {}, el("td", { class: "muted", text: a.date || "-" }),
+    return el("tr", {}, el("td", { class: "muted nowrap", text: a.date || "-" }),
               el("td", {}, el("span", { class: "pill portal " + a.portal, text: pa.portals[a.portal] || a.portal })),
-              el("td", { text: a.company }), el("td", {}, title), el("td", { class: "muted", text: a.location }),
-              el("td", {}, el("span", { class: "pill", text: a.status })), el("td", { class: "muted", text: a.synced }));
+              el("td", { class: "company", text: a.company }), el("td", {}, title), el("td", { class: "muted", text: a.location }),
+              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced }));
   }));
 }
 document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
@@ -483,6 +625,19 @@ async function poll() {
 }
 let lastJobsLoad = 0;
 function loadJobsThrottled() { if (Date.now() - lastJobsLoad > 5000) { lastJobsLoad = Date.now(); loadJobs(); } }
+
+// Sidebar: highlight the section you're looking at.
+const navLinks = [...document.querySelectorAll("#nav a")];
+const sections = navLinks.map(a => document.querySelector(a.getAttribute("href")));
+function markNav() {
+  let i = 0;
+  if (scrollY < 40) { navLinks.forEach((a, k) => a.classList.toggle("active", k === 0)); return; }
+  sections.forEach((s, k) => { if (s.getBoundingClientRect().top < 140) i = k; });
+  if (innerHeight + scrollY >= document.body.scrollHeight - 4) i = sections.length - 1;
+  navLinks.forEach((a, k) => a.classList.toggle("active", k === i));
+}
+addEventListener("scroll", markNav, { passive: true }); markNav();
+$("today").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
 loadJobs(); loadPortalApps(); poll();
 </script>
