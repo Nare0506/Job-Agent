@@ -186,6 +186,13 @@ The dashboard lists every job in `applications_log.csv` with its score, reason a
 resume and cover letter PDFs in `output/`. Start a run with the dry run, max apps and skip
 per-job prompt options, and watch its output live.
 
+The top of the page sums up the search: headline numbers, then four **Insights** charts
+(the application pipeline from found to submitted, match scores against your
+`min_match_score`, jobs per job site, and where every job stands). Hover a bar for its numbers.
+
+To show it to someone, click **Present** (or open http://127.0.0.1:8765/?present). That hides
+the sidebar, the run panel and the filters, so only the results show. Press Esc to go back.
+
 The Submit approval gate still applies. When the agent is ready to submit, the run waits and
 the dashboard shows a **Ready to submit** panel with the agent's summary. Review the browser
 window, then click **Submit application** (or **Abort**). The per-job "apply?" question and
