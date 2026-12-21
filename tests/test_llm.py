@@ -214,3 +214,32 @@ def test_html_400_means_a_badly_pasted_key():
     exc = errors.ClientError(400, {"message": "<html><title>Error 400 (Bad Request)!!1</title></html>", "status": "Bad Request"})
     assert classify_gemini_error(exc) == "fatal"
     assert "pasted wrongly" in llm.gemini_fatal_message(exc)
+
+
+GOOD_KEY = "AIza" + "a1_-B" * 7
+
+
+@pytest.mark.parametrize("raw,key,says", [
+    (GOOD_KEY, GOOD_KEY, "39 characters"),
+    (f"\x1b[200~{GOOD_KEY}\x1b[201~", GOOD_KEY, "39"),
+    (f' GEMINI_API_KEY="{GOOD_KEY}" ', GOOD_KEY, "39"),
+    ("AQ.Ab8RN6" + "x" * 40, "AQ.Ab8RN6" + "x" * 40, "AQ."),
+    ("\x16", "", "Cmd+V"),
+    ("cd ~/job-agent && git pull", "", "isn't a Gemini key"),
+])
+def test_key_prompt_finds_the_key_and_never_shows_it(raw, key, says):
+    got, message = llm.key_from_paste(raw)
+    assert got == key and says in message
+    assert not key or key not in message
+
+
+def test_set_key_retries_until_the_key_works_and_keeps_other_settings(sandbox, monkeypatch):
+    env = sandbox / ".env"
+    env.write_text("EMAIL_TO=a@b.c\nGEMINI_API_KEY=\x16\n", encoding="utf-8")
+    monkeypatch.setattr(llm, "__file__", str(sandbox / "llm.py"))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    typed = iter(["not a key", GOOD_KEY])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(typed))
+    monkeypatch.setattr(llm, "check", lambda: 0)
+    assert llm.set_key() == 0
+    assert env.read_text(encoding="utf-8") == f"GEMINI_API_KEY={GOOD_KEY}\nEMAIL_TO=a@b.c\n"

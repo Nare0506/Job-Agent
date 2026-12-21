@@ -118,10 +118,20 @@ class ClaudeBackend:
 _RETRY_DELAY = re.compile(r"retry(?:Delay)?['\"]?\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
+# What Google AI Studio keys look like: AIza... (39 characters) or AQ....
+_KEY = re.compile(r"AIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])|AQ\.[0-9A-Za-z._\-]{20,}")
+
+
+def _strip_invisible(text: str) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", text)
+    return re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2060\ufeff]", "", text).strip()
+
+
 def clean_key(name: str) -> str:
     """The key from the environment without the invisible characters a paste can add."""
-    key = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", os.environ.get(name) or "")
-    key = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2060\ufeff]", "", key).strip().strip("'\"").strip()
+    key = _strip_invisible(os.environ.get(name) or "").strip("'\"").strip()
+    if found := _KEY.search(key):   # e.g. the whole "GEMINI_API_KEY=..." line was pasted
+        key = found.group()
     if not key:
         return ""
     if not re.fullmatch(r"[A-Za-z0-9._\-]+", key):
@@ -262,6 +272,46 @@ def retry_delay(exc) -> float:
     return float(match.group(1)) + 1 if match else 30.0
 
 
+def key_from_paste(raw: str) -> tuple[str, str]:
+    """(key, what to tell the user) for what was typed at the key prompt. The key is never shown in full."""
+    text = _strip_invisible(raw)
+    if not text:
+        hint = " Paste with Cmd+V, not Ctrl+V." if "\x16" in raw else ""
+        return "", f"Nothing was pasted.{hint}"
+    if found := _KEY.search(text):
+        key = found.group()
+        return key, f"Got a key: {len(key)} characters, starting with {key[:4]}."
+    return "", (f"That isn't a Gemini key: it has {len(text)} characters, but a key has no spaces and starts with "
+                "AIza or AQ. Your clipboard may hold something else. Copy the key again, then come back here and "
+                "press Cmd+V.")
+
+
+def set_key() -> int:
+    """Ask for the Gemini key until one works, and save it in .env. Same return codes as check()."""
+    from getpass import getpass
+    from pathlib import Path
+
+    env = Path(__file__).resolve().parent / ".env"
+    print("Copy your key from https://aistudio.google.com/apikey (use the copy button next to it).")
+    for _ in range(5):
+        raw = getpass("Paste the key here with Cmd+V and press Enter (nothing shows while you paste; just Enter to skip): ")
+        if not raw:
+            return 1
+        key, message = key_from_paste(raw)
+        print(message)
+        if not key:
+            continue
+        lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
+        lines = [l for l in lines if not l.startswith("GEMINI_API_KEY=")]
+        env.write_text("\n".join([f"GEMINI_API_KEY={key}", *lines]) + "\n", encoding="utf-8")
+        env.chmod(0o600)
+        os.environ["GEMINI_API_KEY"] = key
+        code = check()
+        if code != 1:
+            return code
+    return 1
+
+
 def check() -> int:
     """Is the AI key usable? 0 = yes, 1 = the key is missing or wrong, 2 = couldn't tell (e.g. no network)."""
     import json
@@ -292,4 +342,7 @@ def check() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(check())   # python llm.py: check the key
+    import sys
+
+    # python llm.py: check the key. python llm.py --set-key: replace it.
+    raise SystemExit(set_key() if "--set-key" in sys.argv else check())

@@ -121,6 +121,7 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
 ```
 
 * `"provider": "gemini"` needs `GEMINI_API_KEY` in `.env` (free at https://aistudio.google.com/apikey).
+  `python llm.py` checks the key; `python llm.py --set-key` replaces it.
   Requests are spaced `seconds_between_calls` apart to stay under the free per-minute cap. A
   per-minute limit is waited out; when a model's daily cap is used up, the next model in
   `gemini_fallback_models` takes over; when all are used up, the run stops and the remaining

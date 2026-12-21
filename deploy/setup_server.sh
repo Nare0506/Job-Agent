@@ -135,14 +135,9 @@ PYEOF
 }
 current() { grep -E "^$1=" .env | head -1 | cut -d= -f2- || true; }
 if [ -t 0 ]; then
-  for _ in 1 2 3; do
-    # Exit 1 = missing or wrong key: ask for it. Exit 2 = couldn't check (e.g. network): move on.
-    rc=0; .venv/bin/python llm.py || rc=$?
-    [ "$rc" -eq 1 ] || break
-    read -r -s -p "Paste your Gemini API key (from https://aistudio.google.com/apikey), then Enter (just Enter to skip): " key; echo
-    [ -n "$key" ] || break
-    set_env GEMINI_API_KEY "$key"
-  done
+  # Exit 1 = missing or wrong key: ask for it. Exit 2 = couldn't check (e.g. network): move on.
+  rc=0; .venv/bin/python llm.py || rc=$?
+  [ "$rc" -ne 1 ] || .venv/bin/python llm.py --set-key || true
   if [ -z "$(current EMAIL_IMAP_PASSWORD)" ]; then
     echo "To get each run's resumes by email, enter your Gmail address and a Gmail app password"
     echo "(https://myaccount.google.com/apppasswords). Press Enter to skip."
