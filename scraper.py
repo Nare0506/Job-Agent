@@ -1,7 +1,8 @@
 """
 scraper.py - Job discovery.
 
-Fetches fresh job listings from LinkedIn and Indeed with `python-jobspy`, for every
+Fetches fresh job listings from LinkedIn and Indeed with `python-jobspy` (and from Dice with
+dice.py), for every
 (search term x location) pair in config.json, then de-duplicates them and drops jobs
 that were already processed in an earlier run (looked up in applications_log.csv).
 
@@ -24,6 +25,8 @@ from pathlib import Path
 import pandas as pd
 from jobspy import scrape_jobs
 
+import dice
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,7 +37,7 @@ class Job:
     title: str
     company: str
     location: str
-    url: str           # Listing URL on the job board (LinkedIn / Indeed)
+    url: str           # Listing URL on the job board (LinkedIn / Indeed / Dice)
     apply_url: str     # Direct employer application URL when jobspy found one, else the listing URL
     description: str
     site: str
@@ -84,7 +87,7 @@ def _row_to_job(row: pd.Series) -> Job | None:
         location=_clean(row.get("location")),
         url=url,
         apply_url=_clean(row.get("job_url_direct")) or url,
-        description=_clean(row.get("description")),
+        description="" if callable(row.get("description")) else _clean(row.get("description")),
         site=_clean(row.get("site")),
         date_posted=_clean(row.get("date_posted")),
     )
@@ -138,25 +141,54 @@ def load_processed_urls(log_path: Path) -> set[str]:
     return load_processed(log_path)[0]
 
 
-def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
+def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -> list[Job]:
     """
     Run one jobspy search per (term, location) and return new, unique jobs.
 
     search_cfg keys (see config.json):
         search_terms, locations, sites, results_per_search, hours_old,
         country_indeed, is_remote
+    dice_cfg: the "dice" section, used when sites includes "dice" (see dice.py)
     """
     already_done, done_identities = load_processed(log_path)
     seen: set[str] = set()
     duplicates = 0
     jobs: list[Job] = []
 
-    for term in search_cfg["search_terms"]:
+    def add(row) -> None:
+        nonlocal duplicates
+        job = _row_to_job(row)
+        if job is None or job.key in seen:
+            return
+        if job.key in already_done or (job.identity and job.identity in done_identities):
+            duplicates += 1
+            seen.add(job.key)
+            return
+        if job.identity and job.identity in seen:   # same job from another board this run
+            return
+        if callable(row.get("description")):        # Dice: fetched only for jobs that are new
+            job.description = _clean(row["description"]())
+        if not job.description:
+            logger.debug("Skipping %s @ %s: no description", job.title, job.company)
+            return
+        seen.add(job.key)
+        if job.identity:
+            seen.add(job.identity)
+        jobs.append(job)
+
+    sites = search_cfg.get("sites", ["linkedin", "indeed"])
+    jobspy_sites = [s for s in sites if s != "dice"]   # jobspy doesn't cover Dice; dice.py does
+
+    if "dice" in sites:
+        for row in dice.search_rows(search_cfg, dice_cfg):
+            add(row)
+
+    for term in search_cfg["search_terms"] if jobspy_sites else []:
         for location in search_cfg["locations"]:
-            logger.info("Searching %s for '%s' in '%s'", search_cfg["sites"], term, location)
+            logger.info("Searching %s for '%s' in '%s'", jobspy_sites, term, location)
             try:
                 df = scrape_jobs(
-                    site_name=search_cfg.get("sites", ["linkedin", "indeed"]),
+                    site_name=jobspy_sites,
                     search_term=term,
                     location=location,
                     results_wanted=search_cfg.get("results_per_search", 15),
@@ -174,22 +206,7 @@ def fetch_jobs(search_cfg: dict, log_path: Path) -> list[Job]:
                 continue
 
             for _, row in df.iterrows():
-                job = _row_to_job(row)
-                if job is None or job.key in seen:
-                    continue
-                if job.key in already_done or (job.identity and job.identity in done_identities):
-                    duplicates += 1
-                    seen.add(job.key)
-                    continue
-                if not job.description:
-                    logger.debug("Skipping %s @ %s: no description", job.title, job.company)
-                    continue
-                if job.identity and job.identity in seen:   # same job from another board this run
-                    continue
-                seen.add(job.key)
-                if job.identity:
-                    seen.add(job.identity)
-                jobs.append(job)
+                add(row)
 
     LAST_STATS["duplicates"] = duplicates
     logger.info("Found %d new jobs with descriptions (%d skipped: already handled in an earlier run)",

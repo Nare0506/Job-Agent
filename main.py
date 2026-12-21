@@ -270,6 +270,7 @@ async def run(args: argparse.Namespace) -> int:
     OUTPUT_DIR.mkdir(exist_ok=True)
     if args.hours_old:
         config["search"]["hours_old"] = args.hours_old
+        config.get("dice", {}).pop("hours_old", None)  # the override covers Dice too
 
     applied = 0
     try:
@@ -302,7 +303,7 @@ async def run(args: argparse.Namespace) -> int:
 
         # 1. Discover
         pending_keys = {i["job_obj"].key for i in load_pending()}
-        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH) if j.key not in pending_keys]
+        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice")) if j.key not in pending_keys]
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
         if not jobs:

@@ -13,12 +13,27 @@
     ],
     "sites": [
       "indeed",
-      "linkedin"
+      "linkedin",
+      "dice"
     ],
     "results_per_search": 15,
     "hours_old": 24,
     "country_indeed": "USA",
     "is_remote": false
+  },
+  "dice": {
+    "search_terms": [],
+    "locations": [],
+    "workplace_types": [],
+    "employment_types": [],
+    "employer_types": [],
+    "easy_apply_only": false,
+    "willing_to_sponsor_only": false,
+    "title_must_contain": ["devops", "devsecops", "platform", "infrastructure", "infra ", "kubernetes",
+                           "openshift", "sre", "site reliability", "release engineer", "cloud"],
+    "exclude_companies": [],
+    "exclude_title_words": [],
+    "results_per_search": 25
   },
   "ai": {
     "provider": "gemini",

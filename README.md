@@ -1,6 +1,6 @@
 # Job Application Agent
 
-Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with AI (Google
+Scrapes LinkedIn + Indeed + Dice, scores each job 1–10 against your master resume with AI (Google
 Gemini's free tier by default, or Claude),
 tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
 the application in a visible browser with `browser-use`. Run it by hand and it **pauses for
@@ -19,6 +19,7 @@ Or use Google Cloud's free e2-micro server: [deploy/GOOGLE_CLOUD.md](deploy/GOOG
 job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
+├── dice.py                  # Dice search, through Dice's free public job search service
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
@@ -80,6 +81,26 @@ cp master_resume.example.txt master_resume.txt
    must come from here, so put in every true skill, metric and project.
 2. Fill in `candidate_profile.json` with your real details.
 3. Edit `config.json`: `search_terms`, `locations`, `country_indeed`, `hours_old`.
+
+## Dice
+
+Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public job search service
+(https://www.dice.com/about/mcp): no key, no login. Its settings are under `"dice"` in `config.json`:
+
+| Setting | Values |
+|---|---|
+| `search_terms`, `locations` | Lists. Empty = use the ones under `"search"` |
+| `employment_types` | `FULLTIME`, `CONTRACTS`, `THIRD_PARTY` (corp-to-corp), `PARTTIME`. Empty = all |
+| `workplace_types` | `Remote`, `Hybrid`, `On-Site`. Empty = all |
+| `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
+| `easy_apply_only` | `true` = only jobs you apply to on Dice itself |
+| `willing_to_sponsor_only` | `true` = only jobs marked as sponsoring visas (few employers tick it) |
+| `title_must_contain` | Keep a job only if its title contains one of these, so off-topic results don't use up the free AI limit. Empty = keep all |
+| `exclude_companies`, `exclude_title_words` | Skip a job when its company or title contains one of these |
+| `results_per_search` | Up to 100 per search term |
+
+`python dice.py` prints what these settings find right now, without scoring or applying. Applying
+on Dice needs your Dice login saved in the browser profile (`python portals.py login`).
 
 ## Which AI
 
