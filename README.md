@@ -190,8 +190,8 @@ The top of the page sums up the search: headline numbers, then four **Insights**
 (the application pipeline from found to submitted, match scores against your
 `min_match_score`, jobs per job site, and where every job stands). Hover a bar for its numbers.
 
-To show it to someone, click **Present** (or open http://127.0.0.1:8765/?present). That hides
-the sidebar, the run panel and the filters, so only the results show. Press Esc to go back.
+Switch between **Light**, **Dark** and **Auto** (follows your Mac's appearance) with the
+buttons at the top right. The dashboard remembers your choice.
 
 The Submit approval gate still applies. When the agent is ready to submit, the run waits and
 the dashboard shows a **Ready to submit** panel with the agent's summary. Review the browser
