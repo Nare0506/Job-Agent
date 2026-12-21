@@ -67,6 +67,16 @@ def browser_model(config: dict) -> tuple[str, str]:
     return "gemini", cfg.get("gemini_browser_model") or cfg["gemini_model"]
 
 
+def browser_models(config: dict) -> list[str]:
+    """Gemini models for the browser agent, best first. "Lite" models are left out: they fill in forms poorly.
+    Override with ai.gemini_browser_fallback_models."""
+    cfg = ai_config(config)
+    backups = cfg.get("gemini_browser_fallback_models")
+    if backups is None:
+        backups = [m for m in cfg["gemini_fallback_models"] if "lite" not in m]
+    return list(dict.fromkeys([browser_model(config)[1], *backups]))
+
+
 def make_backend(config: dict, claude_model: str = ""):
     """The configured backend. claude_model overrides ai.claude_model (e.g. a cheaper model for sync)."""
     cfg = ai_config(config)
@@ -196,8 +206,8 @@ class GeminiBackend:
                     logger.info("Gemini %s is busy or rate-limited; waiting %.0fs", model, min(delay, self.max_wait_seconds))
                     self.sleep(min(delay, self.max_wait_seconds))
                     continue
-                if kind in {"next_model", "wait"}:
-                    # Daily cap used up, model not offered, or still rate-limited after waiting.
+                if kind in {"next_model", "wait"} or (kind == "server" and len(self.models) > 1):
+                    # Daily cap used up, model not offered, or still busy or rate-limited after waiting.
                     logger.warning("Gemini %s unavailable (%s); trying the next model", model, short(exc))
                     self.models.pop(0)
                     return None
@@ -236,7 +246,7 @@ def short(exc: Exception) -> str:
 
 def classify_gemini_error(exc) -> str:
     """fatal | wait (per-minute 429) | next_model (daily cap, unknown model) | server (5xx) | other."""
-    code = getattr(exc, "code", None)
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     text = str(exc)
     low = text.lower()
     if code in (401, 403) or "api key not valid" in low or "api_key_invalid" in low:
@@ -265,6 +275,12 @@ def gemini_fatal_message(exc) -> str:
                 "Copy the key again from https://aistudio.google.com/apikey and replace that line in .env.")
     return ("The Gemini API key was rejected. Check GEMINI_API_KEY in .env "
             f"(create one at https://aistudio.google.com/apikey). Details: {short(exc)}")
+
+
+def ai_busy(text: str) -> bool:
+    """True if this error text says Gemini itself was overloaded (nothing wrong with the job)."""
+    low = (text or "").lower()
+    return any(s in low for s in ("503", "unavailable", "overloaded", "high demand"))
 
 
 def retry_delay(exc) -> float:

@@ -132,7 +132,7 @@ def run_apply(monkeypatch, job, profile, tmp_path):
     FakeBrowser.fail_start = False
     monkeypatch.setattr(applier, "Browser", FakeBrowser)
     monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model, provider="anthropic"))
-    monkeypatch.setattr(applier, "ChatGoogle", lambda model: SimpleNamespace(model=model, provider="google"))
+    monkeypatch.setattr(applier, "PatientChatGoogle", lambda models: SimpleNamespace(model=models[0], provider="google", models=models))
     monkeypatch.setattr(applier, "AnswerDesk", lambda *a, **k: FakeDesk())
     monkeypatch.setattr(applier, "free_profile", lambda: None)
     monkeypatch.setattr(applier, "browser_executable", lambda: "/usr/bin/chrome")
@@ -220,3 +220,7 @@ def test_busy_profile_means_retry(run_apply, monkeypatch):
     monkeypatch.setattr(applier, "free_profile", lambda: "Profile is open")
     assert run_apply(fake_agent(outcome("submitted"))) == (RETRY_BROWSER, "Profile is open")
     assert FakeBrowser.instances == []
+
+
+def test_stopping_after_approval_is_never_an_error_that_gets_retried(run_apply):
+    assert run_apply(fake_agent(None, approve=True))[0] == "APPROVED_UNCONFIRMED"

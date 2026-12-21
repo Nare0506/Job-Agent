@@ -30,6 +30,7 @@ job-agent/
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
 ├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md / GOOGLE_CLOUD.md: run it on a cloud server
 ├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
+├── gemini_browser.py        # Gemini for the browser agent: waits when it's overloaded, then switches model
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
 ├── portals.py               # Log in to job sites once, then sync your submitted applications

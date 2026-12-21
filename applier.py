@@ -35,11 +35,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from browser_use import Agent, Browser, ChatAnthropic, ChatGoogle, Tools
+from browser_use import Agent, Browser, ChatAnthropic, Tools
 from pydantic import BaseModel
 
 from answers import AnswerDesk, email_configured, fetch_verification_code
 from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
+from gemini_browser import PatientChatGoogle
 from scraper import Job
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,13 @@ Hard rules:
 """
 
 
+def _stopped_early(state: dict, notes: str) -> tuple[str, str]:
+    """After approval the agent may already have clicked Submit, so that job must never be tried again by itself."""
+    if state["approved"]:
+        return "APPROVED_UNCONFIRMED", f"{notes} It stopped after Submit was approved: check by hand whether it went through."
+    return "ERROR", notes
+
+
 async def apply_to_job(
     job: Job,
     profile: dict,
@@ -208,6 +216,7 @@ async def apply_to_job(
     provider: str = "claude",
     answer_backend=None,
     headless: bool = False,
+    fallback_models: list[str] | None = None,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
@@ -244,7 +253,7 @@ async def apply_to_job(
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
-        llm=ChatGoogle(model) if provider == "gemini" else ChatAnthropic(model),
+        llm=PatientChatGoogle([model, *(fallback_models or [])]) if provider == "gemini" else ChatAnthropic(model),
         browser=browser,
         tools=_build_tools(state, desk, auto),
         output_model_schema=ApplicationOutcome,
@@ -255,7 +264,7 @@ async def apply_to_job(
         result = await agent.run(max_steps=max_steps)
     except Exception as exc:
         logger.exception("Browser agent crashed")
-        return "ERROR", f"Agent crashed: {exc}"
+        return _stopped_early(state, f"Agent crashed: {exc}")
     finally:
         if auto:  # close the window so the next job (and the next scheduled run) can use the profile
             try:
@@ -265,7 +274,7 @@ async def apply_to_job(
 
     outcome = result.structured_output
     if outcome is None:
-        return "ERROR", f"Agent did not finish (status={result.status}, error={result.error})"
+        return _stopped_early(state, f"Agent did not finish (status={result.status}, error={result.error})")
 
     status = outcome.status.upper()
     if outcome.notes.strip().upper().startswith("ALREADY_APPLIED") and status != "SUBMITTED":

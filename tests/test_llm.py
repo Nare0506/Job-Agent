@@ -131,10 +131,22 @@ def test_missing_key_stops_the_run(monkeypatch):
 def test_server_errors_are_retried_then_raised(gemini):
     busy = errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}})
     gemini.queue = [busy] * 5
-    b = backend()
+    b = backend(models=["m1"])
     with pytest.raises(errors.ServerError):
         ask(b)
     assert len(b.slept) == GeminiBackend.max_waits
+
+
+def test_overloaded_model_is_replaced_by_the_next(gemini):
+    busy = errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}})
+    gemini.queue = [busy] * 5 + [FakeResponse(parsed=SCORE)]
+    assert ask(backend()) == SCORE
+    assert gemini.calls[-1]["model"] != gemini.calls[0]["model"]
+
+
+def test_browser_models_leave_out_lite_ones():
+    assert llm.browser_models({}) == ["gemini-3.8-flash", "gemini-3.6-flash"]
+    assert llm.browser_models({"ai": {"gemini_browser_fallback_models": []}}) == ["gemini-3.8-flash"]
 
 
 def test_calls_are_spaced_out(gemini):

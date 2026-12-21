@@ -120,6 +120,14 @@ def test_free_quota_running_out_mid_application_stops_and_keeps_the_job(pipeline
     assert log_rows(sandbox) == []
 
 
+def test_overloaded_ai_mid_application_keeps_the_job_for_next_time(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    pipeline.results = {"Alpha": ("ERROR", "ModelUnavailableError: status_code: 503, high demand")}
+    with pytest.raises(main.FatalAPIError, match="saved"):
+        pipeline.run(auto=True)
+    assert [i["job_obj"].company for i in main.load_pending()] == ["Alpha"] and log_rows(sandbox) == []
+
+
 def test_applying_without_browser_use_stops_before_scoring(pipeline, sandbox, monkeypatch):
     monkeypatch.setattr(main, "apply_to_job", None)
     FakeTailor.fail_scoring = AssertionError("must not score")
