@@ -167,3 +167,35 @@ def test_waiting_for_the_rate_limit_is_capped(monkeypatch):
         with pytest.raises(dice.DiceError):
             c.search(keyword="SRE")
     assert sum(waits) <= dice.MAX_TOTAL_WAIT
+
+
+@pytest.mark.parametrize("kind,text,ok", [
+    ("Contract, Third Party", "Long term contract", True),
+    ("Contract", "Temp W2 or C2C", True),
+    ("Contract", "Corp to Corp is fine", True),
+    ("Contract", "C2C or W2 Only", True),
+    ("Contract", "W2/C2C candidates", True),
+    ("Contract, Third Party", "No C2C or W2 transfers", False),
+    ("Contract", "Long term contract", False),
+    ("Contract, Third Party", "Looking for W2 candidates. No C2C", False),
+    ("Contract, Third Party", "Contract W2 only", False),
+    ("Contract, Third Party", "We cannot work with third party vendors", False),
+    ("Contract, Third Party", "Not open to corp-to-corp", False),
+])
+def test_c2c_only(kind, text, ok):
+    assert (dice.reject_reason({"title": "SRE", "employmentType": kind}, text, {"c2c_only": True}) == "") is ok
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("Active TS/SCI required", False), ("Must hold a Secret clearance", False), ("Security clearance required", False),
+    ("No security clearance required", True), ("Clearance is not required", True), ("Manage Kubernetes secrets", True),
+    ("Locals only", False), ("Local Candidates Only", False), ("Must be local to Dallas", False),
+    ("Only local candidates", False), ("Set up local development environments", True),
+])
+def test_clearance_and_local_only(text, ok):
+    cfg = {"skip_security_clearance": True, "skip_local_only": True}
+    assert (dice.reject_reason({"title": "SRE"}, text, cfg) == "") is ok
+
+
+def test_c2c_search_covers_both_contract_tags():
+    assert dice.settings(SEARCH, {"c2c_only": True})["employment_types"] == ["THIRD_PARTY", "CONTRACTS"]

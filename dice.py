@@ -154,6 +154,9 @@ def settings(search_cfg: dict, dice_cfg: dict | None) -> dict:
     cfg = dict(dice_cfg or {})
     for key, default in (("search_terms", []), ("locations", [""]), ("results_per_search", 15), ("hours_old", 24)):
         cfg[key] = cfg.get(key) or search_cfg.get(key) or default
+    if cfg.get("c2c_only") and not cfg.get("employment_types"):
+        # Many C2C jobs are posted as plain "Contract" and mention C2C only in the text.
+        cfg["employment_types"] = ["THIRD_PARTY", "CONTRACTS"]
     if not cfg.get("workplace_types") and search_cfg.get("is_remote"):
         cfg["workplace_types"] = ["Remote"]
     return cfg
@@ -166,6 +169,38 @@ def _excluded(row: dict, cfg: dict) -> bool:
     return (bool(wanted) and not any(w.lower() in title for w in wanted)
             or any(w.lower() in title for w in cfg.get("exclude_title_words") or [])
             or any(c.lower() in company for c in cfg.get("exclude_companies") or []))
+
+
+_NO_C2C = re.compile(
+    r"\b(?:no|not|without|cannot|can't|don't|unable to)\b[^.\n]{0,30}\b(?:c2c|corp[ -]*(?:to|2)[ -]*corp|third[ -]part(?:y|ies))\b"
+    r"|\b(?:c2c|corp[ -]*(?:to|2)[ -]*corp)\b[^.\n]{0,25}\b(?:not|no)\b"
+    r"|\b(?:only|strictly)\s*(?:on\s*)?w-?2\b|\bw-?2\s*(?:only|candidates only|profiles\b|candidates\b)", re.I)
+_C2C = re.compile(r"\b(?:c2c|corp[ -]*(?:to|2)[ -]*corp)\b", re.I)
+# "C2C or W2 only" accepts C2C, so it is read as plain "C2C" before looking for refusals.
+_EITHER = re.compile(r"\bc2c\s*(?:or|and|,|/|&)\s*w-?2\b|\bw-?2\s*(?:or|and|,|/|&)\s*c2c\b", re.I)
+_CLEARANCE = re.compile(
+    r"\bts\s*/\s*sci\b|\bpolygraph\b|\btop[ -]secret\b|\bsecret clearance\b"
+    r"|\b(?:security|dod|government|active|secret) clearance\b|\bclearance\b[^.\n]{0,20}\brequired\b", re.I)
+_NO_CLEARANCE = re.compile(
+    r"\b(?:no|not|without)\b[^.\n]{0,25}\bclearance\b|\bclearance\b[^.\n]{0,15}\b(?:not|isn't)\b[^.\n]{0,15}\b(?:required|needed|necessary)\b", re.I)
+_LOCAL_ONLY = re.compile(
+    r"\b(?:only|strictly)\s+locals?\b|\blocals?\s*(?:candidates?|applicants?|profiles?|consultants?|residents?)?\s*(?:is |are )?(?:only|required)\b"
+    r"|\b(?:must|need to|should) be (?:a )?local\b|\bno relocation (?:candidates|allowed)\b|\bnon-?locals?\b[^.\n]{0,20}\bnot\b", re.I)
+
+
+def reject_reason(row: dict, text: str, cfg: dict) -> str:
+    """Why a job doesn't meet the rules that need its full text, or "" when it does."""
+    text = f"{row.get('title') or ''}\n{text}"
+    if cfg.get("c2c_only"):
+        if _NO_C2C.search(re.sub(r"(?i)c2c\s+only", "C2C", _EITHER.sub("C2C", text))):
+            return "doesn't take corp-to-corp"
+        if "third party" not in str(row.get("employmentType") or "").lower() and not _C2C.search(text):
+            return "doesn't say it takes corp-to-corp"
+    if cfg.get("skip_security_clearance") and _CLEARANCE.search(_NO_CLEARANCE.sub(" ", text)):
+        return "needs a security clearance"
+    if cfg.get("skip_local_only") and _LOCAL_ONLY.search(text):
+        return "local candidates only"
+    return ""
 
 
 def _location(row: dict) -> str:
@@ -207,12 +242,12 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
                 yield {"title": row.get("title"), "company": row.get("companyName"), "location": _location(row),
                        "job_url": url.split("?")[0], "job_url_direct": None, "site": "dice",
                        "date_posted": str(row.get("postedDate") or "")[:10],
-                       "description": lambda g=guid, r=row: _describe(client, g, r)}
+                       "description": lambda g=guid, r=row: _describe(client, g, r, cfg)}
             time.sleep(SECONDS_BETWEEN_CALLS)
 
 
-def _describe(client: DiceClient, guid: str, row: dict) -> str:
-    """Full description, headed by the facts Dice keeps outside it (pay, job type, sponsorship)."""
+def _describe(client: DiceClient, guid: str, row: dict, cfg: dict) -> str:
+    """Full description ("" skips the job), headed by the facts Dice keeps outside it (pay, job type, sponsorship)."""
     try:
         text = client.description(guid) if guid else ""
         time.sleep(SECONDS_BETWEEN_CALLS)
@@ -220,6 +255,9 @@ def _describe(client: DiceClient, guid: str, row: dict) -> str:
         logger.warning("No Dice description for '%s': %s", row.get("title"), exc)
         return ""
     if not text:
+        return ""
+    if reason := reject_reason(row, text, cfg):
+        logger.info("Skipping '%s' at %s: %s", row.get("title"), row.get("companyName"), reason)
         return ""
     facts = [("Employment type", row.get("employmentType")), ("Pay", row.get("salary")),
              ("Workplace", ", ".join(row.get("workplaceTypes") or [])),
