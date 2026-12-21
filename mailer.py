@@ -76,7 +76,7 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
         parts.append(f"{submitted} submitted")
     if ready:
         parts.append(f"{ready} resume{'s' if ready != 1 else ''} for you to apply with")
-    subject = "Job Hunter: " + (", ".join(parts) or f"{n} job{'s' if n != 1 else ''}")
+    subject = "JobAstra: " + (", ".join(parts) or f"{n} job{'s' if n != 1 else ''}")
     if result != "ok":
         subject += f" (run {result[:60]})"
     lines = [f"Hi{(' ' + name.split()[0]) if name else ''},", ""]

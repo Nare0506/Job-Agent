@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ name }}</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='jobastra-icon.svg') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='jobastra-icon-180.png') }}">
 <script>try { const t = localStorage.getItem("jobhunter-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <style>
   :root {
@@ -63,9 +65,9 @@
   aside { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 22px; padding: 22px 16px;
           color: var(--side-fg); background: var(--side-bg); border-right: 1px solid var(--side-border); }
   .brand { display: flex; gap: 12px; align-items: center; padding: 0 6px; }
-  .logo { width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 22px;
-          background: linear-gradient(135deg, #f97316, #ec4899 50%, #8b5cf6); box-shadow: 0 6px 18px rgba(236, 72, 153, .4); }
-  .brand h1 { margin: 0; color: var(--side-title); font-size: 18px; font-weight: 800; letter-spacing: .2px; line-height: 1.2; }
+  .logo { width: 42px; height: 42px; flex: none; display: block; border-radius: 11px; box-shadow: 0 6px 16px rgba(244, 104, 31, .28); }
+  .brand h1 { margin: 0; color: var(--side-title); font-size: 18px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; }
+  .brand h1 b { font-weight: inherit; color: light-dark(#c2500a, #ffae3b); }
   .brand small { color: var(--side-muted); font-size: 12px; opacity: .85; }
   nav { display: grid; gap: 4px; }
   nav .label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--side-muted); opacity: .8;
@@ -346,8 +348,8 @@
 <div class="app">
 <aside>
   <div class="brand">
-    <div class="logo">🎯</div>
-    <div><h1>{{ name }}</h1><small>Job application agent</small></div>
+    <img class="logo" src="{{ url_for('static', filename='jobastra-icon.svg') }}" alt="">
+    <div><h1>{% if name == "JobAstra" %}Job<b>Astra</b>{% else %}{{ name }}{% endif %}</h1><small>Job application agent</small></div>
   </div>
   <nav id="nav">
     <div class="label">Workspace</div>

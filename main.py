@@ -512,7 +512,7 @@ def main() -> None:
             from mailer import email_results
             email_results(RUN_TAILORED, row, result, profile_name())
         if args.auto:
-            notify(f"Job Hunter {row['Label']} run",
+            notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))
     if code:
         raise SystemExit(code)

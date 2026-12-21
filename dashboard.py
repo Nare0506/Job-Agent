@@ -295,7 +295,7 @@ def agent_name() -> str:
         name = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8")).get("agent_name", "")
     except Exception:
         name = ""
-    return str(name).strip() or "Job Hunter"
+    return str(name).strip() or "JobAstra"
 
 
 def min_match_score() -> int:
