@@ -401,7 +401,8 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
             headless=settings["headless"],
             no_viewport=True,
             ignore_default_args=["--enable-automation"],
-            args=["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check"],
+            args=["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check",
+                  *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])],
         )
         try:
             for i, key in enumerate(portals):
