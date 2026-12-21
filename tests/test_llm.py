@@ -1,5 +1,7 @@
 """llm.py: the Gemini (free tier) backend's retries, model fallbacks and fatal errors, and the config."""
 
+import os
+
 import pytest
 from google.genai import errors
 
@@ -197,3 +199,18 @@ def test_browser_model():
     assert llm.browser_model({}) == ("gemini", "gemini-3.8-flash")
     assert llm.browser_model({"ai": {"gemini_browser_model": "g"}}) == ("gemini", "g")
     assert llm.browser_model({"ai": {"provider": "claude"}, "applier": {"model": "claude-y"}}) == ("claude", "claude-y")
+
+
+def test_pasted_key_is_cleaned_and_a_broken_one_stops_the_run(monkeypatch):
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", " \x1b[200~AIza-good_key.1\x1b[201~\n")
+    assert llm.clean_key("GEMINI_API_KEY") == "AIza-good_key.1" == os.environ["GEMINI_API_KEY"]
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza\u2019bad")
+    with pytest.raises(FatalAIError, match="Copy the key again"):
+        GeminiBackend(["m"])
+
+
+def test_html_400_means_a_badly_pasted_key():
+    exc = errors.ClientError(400, {"message": "<html><title>Error 400 (Bad Request)!!1</title></html>", "status": "Bad Request"})
+    assert classify_gemini_error(exc) == "fatal"
+    assert "pasted wrongly" in llm.gemini_fatal_message(exc)

@@ -81,6 +81,37 @@ if [ "$MODE" = "apply" ]; then
   say "Installing Chromium for the browser agent"
   sudo "$APP_DIR/.venv/bin/python" -m playwright install-deps chromium >/dev/null
   .venv/bin/python -m playwright install chromium >/dev/null
+
+  # Ubuntu 23.10+ blocks the browser's security sandbox for programs it doesn't know, and the
+  # browser then quits at once ("No usable sandbox"). Allow it for this browser only.
+  CHROMIUM=$(.venv/bin/python -c 'from browser_profile import browser_executable; print(browser_executable())')
+  browser_starts() {
+    local tmp out; tmp=$(mktemp -d)
+    out=$(timeout 90 "$CHROMIUM" --headless --disable-gpu --disable-dev-shm-usage --user-data-dir="$tmp" --dump-dom about:blank 2>/dev/null || true)
+    rm -rf "$tmp"
+    [[ "$out" == *"<html"* ]]
+  }
+  if ! browser_starts; then
+    if [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null; then
+      sudo tee /etc/apparmor.d/job-agent-chromium >/dev/null <<PROFILE
+abi <abi/4.0>,
+include <tunables/global>
+
+profile job-agent-chromium ${HOME}/.cache/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+}
+PROFILE
+      sudo apparmor_parser -r /etc/apparmor.d/job-agent-chromium || sudo rm -f /etc/apparmor.d/job-agent-chromium
+    fi
+    if browser_starts; then
+      echo "Browser: OK (allowed in Ubuntu's security settings)."
+    else
+      echo "WARNING: the browser doesn't start on this server. This is what it says:" >&2
+      timeout 30 "$CHROMIUM" --headless --user-data-dir=/tmp/job-agent-browser-test --dump-dom about:blank 2>&1 | grep -v dbus | head -5 >&2 || true
+    fi
+  else
+    echo "Browser: OK."
+  fi
 else
   .venv/bin/pip install -q -r requirements-server.txt
 fi
@@ -104,12 +135,14 @@ PYEOF
 }
 current() { grep -E "^$1=" .env | head -1 | cut -d= -f2- || true; }
 if [ -t 0 ]; then
-  if [ -z "$(current GEMINI_API_KEY)" ]; then
-    read -r -s -p "Paste your Gemini API key (from https://aistudio.google.com/apikey), then Enter: " key; echo
-    [ -n "$key" ] && set_env GEMINI_API_KEY "$key"
-  else
-    echo "GEMINI_API_KEY is already set."
-  fi
+  for _ in 1 2 3; do
+    # Exit 1 = missing or wrong key: ask for it. Exit 2 = couldn't check (e.g. network): move on.
+    rc=0; .venv/bin/python llm.py || rc=$?
+    [ "$rc" -eq 1 ] || break
+    read -r -s -p "Paste your Gemini API key (from https://aistudio.google.com/apikey), then Enter (just Enter to skip): " key; echo
+    [ -n "$key" ] || break
+    set_env GEMINI_API_KEY "$key"
+  done
   if [ -z "$(current EMAIL_IMAP_PASSWORD)" ]; then
     echo "To get each run's resumes by email, enter your Gmail address and a Gmail app password"
     echo "(https://myaccount.google.com/apppasswords). Press Enter to skip."
@@ -212,7 +245,11 @@ WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
 if [ "$MODE" = "apply" ]; then
-  sudo systemctl enable --now job-agent-display.service job-agent-vnc.service >/dev/null 2>&1
+  sudo systemctl enable --now job-agent-display.service job-agent-vnc.service >/dev/null 2>&1 || true
+  sleep 3
+  for unit in job-agent-display job-agent-vnc; do
+    systemctl is-active --quiet "$unit" || { echo "WARNING: $unit isn't running:" >&2; sudo journalctl -u "$unit" -n 5 --no-pager >&2 || true; }
+  done
 fi
 sudo systemctl enable --now job-agent.timer >/dev/null
 sudo systemctl enable job-agent-dashboard.service >/dev/null 2>&1

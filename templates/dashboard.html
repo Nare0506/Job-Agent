@@ -623,7 +623,7 @@ function renderStats() {
   ].map(([v, l]) => el("div", {}, el("b", { text: String(v) }), el("span", { text: l }))));
 
   const items = [
-    ["g1", "💼", jobs.length, "Jobs found", `${scored.length} scored by Claude`],
+    ["g1", "💼", jobs.length, "Jobs found", `${scored.length} scored`],
     ["g2", "🎯", strong, "Strong matches", `${pct(strong, scored.length)}% scored ${MIN_SCORE}+`],
     ["g3", "📝", jobs.filter(TAILORED).length, "Resumes tailored", `${c("TAILORED_DRY_RUN")} not applied yet`],
     ["g4", "✅", submitted, "Submitted", `${subWeek} in the last 7 days`],
