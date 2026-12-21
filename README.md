@@ -1,10 +1,15 @@
 # Job Application Agent
 
-Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with Claude,
+Scrapes LinkedIn + Indeed, scores each job 1–10 against your master resume with AI (Google
+Gemini's free tier by default, or Claude),
 tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
 the application in a visible browser with `browser-use`. Run it by hand and it **pauses for
 your approval before Submit**, or let it run by itself every day at 4:00 and 10:00 AM Eastern
 (see [Daily unattended runs](#daily-unattended-runs)). Every job is logged to `applications_log.csv`.
+
+**Run it for free, always on:** [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md) puts it on a
+free Oracle Cloud server that tailors resumes at 4:00 and 10:00 AM Eastern and emails them to
+you, with no Mac and no paid API needed.
 
 ## Folder structure
 
@@ -12,7 +17,10 @@ your approval before Submit**, or let it run by itself every day at 4:00 and 10:
 job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
-├── tailor.py                # Claude scoring/tailoring + reportlab PDF rendering
+├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
+├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
+├── mailer.py                # Emails each run's tailored resumes to you (--email)
+├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md: run it on a free cloud server
 ├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
@@ -24,9 +32,10 @@ job-agent/
 ├── candidate_profile.example.json  # Template -> copy to candidate_profile.json (git-ignored)
 ├── master_resume.example.txt       # Template -> copy to master_resume.txt (git-ignored)
 ├── requirements.txt
+├── requirements-server.txt  # Tailor-only server install (no browser)
 ├── requirements-dev.txt     # + pytest, for the tests
 ├── tests/                   # Automated tests (python -m pytest)
-├── .env.example             # Copy to .env and add ANTHROPIC_API_KEY
+├── .env.example             # Copy to .env and add GEMINI_API_KEY
 ├── .gitignore
 ├── output/                  # One folder per job with Your_Name_Resume.pdf + Your_Name_Cover_Letter.pdf
 ├── applications_log.csv     # Every job, created on first run
@@ -52,8 +61,8 @@ python -m playwright install chromium
 # Linux only, if Chromium complains about missing libraries:
 # python -m playwright install --with-deps chromium
 
-# Credentials: sign in with `ant auth login`, or put your key in .env
-cp .env.example .env                # then edit ANTHROPIC_API_KEY
+# Credentials: a free Gemini key from https://aistudio.google.com/apikey goes in .env
+cp .env.example .env                # then edit GEMINI_API_KEY (ANTHROPIC_API_KEY to apply with the browser agent)
 ```
 
 ## Configure
@@ -70,6 +79,25 @@ cp master_resume.example.txt master_resume.txt
 2. Fill in `candidate_profile.json` with your real details.
 3. Edit `config.json`: `search_terms`, `locations`, `country_indeed`, `hours_old`.
 
+## Which AI
+
+Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in `config.json`:
+
+```json
+"ai": {"provider": "gemini", "gemini_model": "gemini-3.8-flash",
+       "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+       "claude_model": "claude-opus-5-5", "seconds_between_calls": 6}
+```
+
+* `"provider": "gemini"` needs `GEMINI_API_KEY` in `.env` (free at https://aistudio.google.com/apikey).
+  Requests are spaced `seconds_between_calls` apart to stay under the free per-minute cap. A
+  per-minute limit is waited out; when a model's daily cap is used up, the next model in
+  `gemini_fallback_models` takes over; when all are used up, the run stops and the remaining
+  jobs are picked up by the next run.
+* `"provider": "claude"` needs `ANTHROPIC_API_KEY` (paid).
+* Applying with the browser agent (`browser-use`) and answering application questions always use
+  Claude, so they need `ANTHROPIC_API_KEY`. Tailoring alone (`--tailor-only`) doesn't.
+
 ## Run
 
 ```bash
@@ -79,6 +107,8 @@ python main.py --max-apps 2   # cap applications per run
 python main.py --yes          # skip the per-job prompt (the Submit approval gate stays on)
 python main.py --hours-old 72 # search further back than config.json this run
 python main.py --auto         # unattended: answers questions and submits by itself
+python main.py --tailor-only  # find jobs and tailor resumes only; never opens a browser
+python main.py --tailor-only --email   # ...and email the new resumes + cover letters to you
 python main.py --report       # how many applications were submitted
 ```
 
@@ -144,7 +174,7 @@ python scheduler.py run-now    # an unattended run right now
 python scheduler.py uninstall  # stop
 ```
 
-The schedule runs `python main.py --auto` at **04:00 and 10:00 US Eastern time**
+With `"mode": "apply"`, the schedule runs `python main.py --auto` at **04:00 and 10:00 US Eastern time**
 (`America/New_York`, so it follows Eastern daylight saving time). In `--auto` mode nobody
 needs to be at the keyboard: there is no per-job prompt, the agent answers every question
 itself, and it submits without waiting for approval. Anything only a person can do (a login
@@ -169,8 +199,13 @@ minutes before the first run, run the `sudo pmset repeat wakeorpoweron ...` comm
 `catch_up_hours` (4) late. Log in to the job sites with `python portals.py login` beforehand
 and log in again when the dashboard says a site's login expired.
 
-Settings in `config.json` under `"schedule"`: `timezone`, `times`, `catch_up_hours`, and
-`max_applications_per_run` (10; the cap for each unattended run).
+Settings in `config.json` under `"schedule"`: `timezone`, `times`, `catch_up_hours`,
+`max_applications_per_run` (10; the cap for each unattended run), and `mode`: `"tailor_only"`
+(the default in this repo: each run runs `main.py --tailor-only --email`, so you get the
+resumes by email and apply yourself) or `"apply"` (each run runs `main.py --auto` and applies).
+
+On a Linux server, `bash deploy/setup_server.sh` installs the schedule as a systemd timer instead
+of launchd; see [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md).
 
 ## Dashboard
 
@@ -273,7 +308,8 @@ Jobs logged as `ERROR` are not treated as done: the next run scores them again i
 search returns them. Use `--hours-old` (or the dashboard's Hours old box) to search far
 enough back to find them again. The dashboard shows only the latest row for each job.
 
-If the Claude API can't be used at all (credit balance too low, bad API key), the run
+If the AI can't be used at all (Claude credit balance too low, bad API key, Gemini's free daily
+limit used up on every model), the run
 stops at the first job with a `STOPPED:` message instead of failing every job, and the
 remaining jobs are not logged, so they're tried again once you fix it.
 

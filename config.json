@@ -20,8 +20,17 @@
     "country_indeed": "USA",
     "is_remote": false
   },
+  "ai": {
+    "provider": "gemini",
+    "gemini_model": "gemini-3.8-flash",
+    "gemini_fallback_models": [
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ],
+    "claude_model": "claude-opus-5-5",
+    "seconds_between_calls": 6
+  },
   "tailoring": {
-    "model": "claude-opus-5-5",
     "min_match_score": 7
   },
   "applier": {
@@ -37,7 +46,8 @@
       "10:00"
     ],
     "catch_up_hours": 4,
-    "max_applications_per_run": 10
+    "max_applications_per_run": 10,
+    "mode": "tailor_only"
   },
   "output": {
     "resume_file_name": "",

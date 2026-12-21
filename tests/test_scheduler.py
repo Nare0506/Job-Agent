@@ -9,7 +9,7 @@ import scheduler
 from conftest import write_config
 
 ET = ZoneInfo("America/New_York")
-CFG = {"timezone": "America/New_York", "times": ["04:00", "10:00"], "catch_up_hours": 4}
+CFG = {"timezone": "America/New_York", "times": ["04:00", "10:00"], "catch_up_hours": 4, "mode": "apply"}
 
 
 def at(h, m=0, day=21, month=12):
@@ -45,6 +45,7 @@ def test_schedule_config_from_file_and_defaults(sandbox):
 
 
 def test_run_slot_runs_main_auto_once(sandbox, monkeypatch):
+    write_config(sandbox, schedule={"mode": "apply"})
     calls = []
 
     def fake_run(cmd, **kw):
@@ -59,6 +60,15 @@ def test_run_slot_runs_main_auto_once(sandbox, monkeypatch):
     state = json.loads((sandbox / "schedule_state.json").read_text())
     assert state["2026-12-21 04:00"]["status"] == "ok"
     assert (sandbox / "logs" / state["2026-12-21 04:00"]["log"]).exists()
+
+
+def test_tailor_only_mode_runs_tailor_only_and_emails(sandbox, monkeypatch):
+    write_config(sandbox, schedule={"mode": "tailor-only"})
+    calls = []
+    monkeypatch.setattr(scheduler.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    assert scheduler.run_slot("10:00", "2026-12-21 10:00") == 0
+    assert calls[0][-4:] == ["--tailor-only", "--email", "--label", "10:00"]
+    assert "--auto" not in calls[0]
 
 
 def test_run_slot_records_failure(sandbox, monkeypatch):

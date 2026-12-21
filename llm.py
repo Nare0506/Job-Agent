@@ -1,0 +1,230 @@
+"""
+llm.py - The AI behind scoring and tailoring: Google Gemini (free tier, the default) or Claude.
+
+config.json:
+    "ai": {
+        "provider": "gemini",                  # "gemini" (free with a Google AI Studio key) or "claude"
+        "gemini_model": "gemini-3.8-flash",
+        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+        "claude_model": "claude-opus-5-5",
+        "seconds_between_calls": 6             # stay under the free tier's requests-per-minute cap
+    }
+
+Keys come from .env: GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY for Claude.
+
+Gemini's free tier has a cap per minute and a cap per day for each model. A per-minute 429 is
+waited out and retried. When a model's daily cap is used up (or the model isn't offered on the
+free tier), the next model in gemini_fallback_models is tried. When none is left, FatalAIError
+stops the run; jobs that weren't scored aren't logged, so the next run picks them up.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+
+from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
+
+DEFAULTS = {
+    "provider": "gemini",
+    "gemini_model": "gemini-3.8-flash",
+    "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    "claude_model": "claude-opus-5-5",
+    "seconds_between_calls": 6,
+}
+
+# Server-side fallback (Claude): if the main model declines a request for policy reasons, the
+# API retries on its default fallback model instead of returning a refusal.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+class FatalAIError(Exception):
+    """The AI can't be used at all right now (no key, bad key, quota used up), so stop the run."""
+
+
+def ai_config(config: dict) -> dict:
+    """config.json "ai" merged over the defaults."""
+    cfg = {**DEFAULTS, **(config.get("ai") or {})}
+    cfg["provider"] = str(cfg["provider"]).lower().strip()
+    if cfg["provider"] not in {"gemini", "claude"}:
+        raise ValueError(f'config.json ai.provider must be "gemini" or "claude", not {cfg["provider"]!r}')
+    return cfg
+
+
+def make_backend(config: dict):
+    cfg = ai_config(config)
+    if cfg["provider"] == "claude":
+        return ClaudeBackend(cfg["claude_model"])
+    return GeminiBackend([cfg["gemini_model"], *cfg["gemini_fallback_models"]],
+                         seconds_between_calls=float(cfg["seconds_between_calls"]))
+
+
+# --------------------------------------------------------------------------------------
+# Claude
+# --------------------------------------------------------------------------------------
+class ClaudeBackend:
+    name = "Claude"
+
+    def __init__(self, model: str):
+        import anthropic
+
+        # Reads ANTHROPIC_API_KEY (or an `ant auth login` profile) automatically.
+        self.client = anthropic.Anthropic()
+        self.model = model
+
+    def parse(self, *, system: str, context: str, prompt: str, schema: type[BaseModel], effort: str,
+              max_tokens: int):
+        response = self.client.beta.messages.parse(
+            model=self.model,
+            max_tokens=max_tokens,
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+            output_config={"effort": effort},
+            system=[
+                {"type": "text", "text": system},
+                # The master resume is identical on every call, so cache it.
+                {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}},
+            ],
+            messages=[{"role": "user", "content": prompt}],
+            output_format=schema,
+        )
+        if response.stop_reason == "refusal":
+            raise RuntimeError("Claude declined this request")
+        if response.stop_reason == "max_tokens" or response.parsed_output is None:
+            raise RuntimeError(f"No valid structured output (stop_reason={response.stop_reason})")
+        return response.parsed_output
+
+
+# --------------------------------------------------------------------------------------
+# Gemini (free tier)
+# --------------------------------------------------------------------------------------
+_RETRY_DELAY = re.compile(r"retry(?:Delay)?['\"]?\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s", re.IGNORECASE)
+
+
+class GeminiBackend:
+    name = "Gemini"
+    max_waits = 4           # per-minute 429s and 5xx errors waited out per request
+    max_wait_seconds = 90
+
+    def __init__(self, models: list[str], seconds_between_calls: float = 6.0):
+        if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+            raise FatalAIError("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/apikey "
+                               "and put it in .env as GEMINI_API_KEY=...")
+        from google import genai
+
+        self.client = genai.Client()
+        self.models = [m for i, m in enumerate(models) if m and m not in models[:i]]
+        self.gap = seconds_between_calls
+        self._last_call = 0.0
+        self.sleep = time.sleep
+
+    def parse(self, *, system: str, context: str, prompt: str, schema: type[BaseModel], effort: str,
+              max_tokens: int):
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            system_instruction=[system, context],
+            response_mime_type="application/json",
+            response_schema=schema,
+        )
+        while self.models:
+            response = self._call(self.models[0], prompt, config)
+            if response is not None:
+                return _parsed(response, schema)
+        raise FatalAIError("The Gemini free tier's daily limit is used up for every configured model. The run "
+                           "stopped; the remaining jobs are tried on the next run (limits reset at midnight "
+                           "Pacific time). To do more per day, add models to ai.gemini_fallback_models in "
+                           "config.json.")
+
+    def _call(self, model: str, prompt: str, config):
+        """One request, waiting out short rate limits. None means: this model is done, try the next."""
+        from google.genai import errors
+
+        waits = 0
+        while True:
+            self._pace()
+            try:
+                return self.client.models.generate_content(model=model, contents=prompt, config=config)
+            except errors.APIError as exc:
+                kind = classify_gemini_error(exc)
+                if kind == "fatal":
+                    raise FatalAIError(gemini_fatal_message(exc)) from exc
+                if kind in {"wait", "server"} and waits < self.max_waits:
+                    waits += 1
+                    delay = retry_delay(exc) if kind == "wait" else 5 * 2 ** waits
+                    logger.info("Gemini %s is busy or rate-limited; waiting %.0fs", model, min(delay, self.max_wait_seconds))
+                    self.sleep(min(delay, self.max_wait_seconds))
+                    continue
+                if kind in {"next_model", "wait"}:
+                    # Daily cap used up, model not offered, or still rate-limited after waiting.
+                    logger.warning("Gemini %s unavailable (%s); trying the next model", model, short(exc))
+                    self.models.pop(0)
+                    return None
+                raise
+
+    def _pace(self) -> None:
+        wait = self._last_call + self.gap - time.monotonic()
+        if wait > 0:
+            self.sleep(wait)
+        self._last_call = time.monotonic()
+
+
+def _parsed(response, schema: type[BaseModel]):
+    parsed = getattr(response, "parsed", None)
+    if isinstance(parsed, schema):
+        return parsed
+    text = getattr(response, "text", None)
+    if text:
+        try:
+            return schema.model_validate_json(text)
+        except Exception:
+            pass
+    reason = ""
+    try:
+        reason = str(response.candidates[0].finish_reason)
+    except Exception:
+        pass
+    if "SAFETY" in reason or "PROHIBITED" in reason:
+        raise RuntimeError("Gemini declined this request")
+    raise RuntimeError(f"No valid structured output (finish_reason={reason or 'unknown'})")
+
+
+def short(exc: Exception) -> str:
+    return " ".join(str(exc).split())[:200]
+
+
+def classify_gemini_error(exc) -> str:
+    """fatal | wait (per-minute 429) | next_model (daily cap, unknown model) | server (5xx) | other."""
+    code = getattr(exc, "code", None)
+    text = str(exc)
+    low = text.lower()
+    if code in (401, 403) or "api key not valid" in low or "api_key_invalid" in low:
+        return "fatal"
+    if code == 400 and ("location is not supported" in low or "billing" in low):
+        return "fatal"
+    if code == 404:
+        return "next_model"
+    if code == 429:
+        if "perday" in low.replace(" ", "") or "per day" in low or "limit: 0" in low:
+            return "next_model"
+        return "wait"
+    if code in (500, 502, 503, 504):
+        return "server"
+    return "other"
+
+
+def gemini_fatal_message(exc) -> str:
+    low = str(exc).lower()
+    if "location is not supported" in low:
+        return "The Gemini API isn't offered in this server's region. Use a server in the US."
+    return ("The Gemini API key was rejected. Check GEMINI_API_KEY in .env "
+            f"(create one at https://aistudio.google.com/apikey). Details: {short(exc)}")
+
+
+def retry_delay(exc) -> float:
+    match = _RETRY_DELAY.search(str(exc))
+    return float(match.group(1)) + 1 if match else 30.0

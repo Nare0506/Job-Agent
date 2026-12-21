@@ -13,7 +13,7 @@ from tailor import BulletGroup, FitScore, RoleRewrite, SkillGroup, TailoredAppli
 
 
 def args(**kw):
-    base = dict(dry_run=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
+    base = dict(dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -38,7 +38,7 @@ class FakeTailor:
     fail_scoring: Exception | None = None
     fail_tailoring: Exception | None = None
 
-    def __init__(self, master_resume, model=""):
+    def __init__(self, master_resume, model="", backend=None):
         self.master_resume = master_resume
 
     def score_job(self, job):
@@ -70,6 +70,7 @@ def pipeline(monkeypatch):
         return ctl.results.get(job.company, ("SUBMITTED", "Confirmation page seen"))
 
     monkeypatch.setattr(main, "Tailor", FakeTailor)
+    monkeypatch.setattr(main, "make_backend", lambda cfg: None)
     monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log: list(ctl.jobs))
     monkeypatch.setattr(main, "apply_to_job", fake_apply)
     monkeypatch.setattr(main, "free_profile", lambda: ctl.profile_busy)
@@ -97,6 +98,24 @@ def test_dry_run_scores_tailors_and_never_opens_a_browser(pipeline, sandbox):
     assert pdfs == ["Jane_Doe_Cover_Letter.pdf", "Jane_Doe_Resume.pdf"]
     assert rows[0]["Notes"].startswith("PDF: ") and "/Jane_Doe_Resume.pdf" in rows[0]["Notes"]
     assert rows[0]["Site"] == "indeed" and rows[0]["Apply URL"] == "https://Alpha.com/apply"
+
+
+def test_tailor_only_keeps_the_resumes_for_the_email(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    FakeTailor.scores = {"Beta": 3}
+    assert pipeline.run(dry_run=True, tailor_only=True) == 0
+    assert pipeline.applied == []
+    assert [(t["job"].company, t["score"], t["resume_pdf"].is_file()) for t in main.RUN_TAILORED] == [("Alpha", 8, True)]
+    row = main.record_run(args(dry_run=True, tailor_only=True), main.datetime.now(), "ok")
+    assert row["Mode"] == "tailor only" and row["Tailored"] == 1
+
+
+def test_applying_without_browser_use_stops_before_scoring(pipeline, sandbox, monkeypatch):
+    monkeypatch.setattr(main, "apply_to_job", None)
+    FakeTailor.fail_scoring = AssertionError("must not score")
+    pipeline.jobs = jobs("Alpha")
+    assert pipeline.run() == 2
+    assert log_rows(sandbox) == []
 
 
 def test_full_run_applies_and_respects_max_apps(pipeline, sandbox):
