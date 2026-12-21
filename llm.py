@@ -6,7 +6,9 @@ config.json:
         "provider": "gemini",                  # "gemini" (free with a Google AI Studio key) or "claude"
         "gemini_model": "gemini-3.8-flash",
         "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
-        "gemini_browser_model": "",            # model that fills in applications (default: gemini_model)
+        "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+        "gemini_browser_model": "gemini-3.6-flash",   # fills in applications
+        "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         "claude_model": "claude-opus-5-5",
         "seconds_between_calls": 6             # stay under the free tier's requests-per-minute cap
     }
@@ -16,7 +18,10 @@ the browser agent that fills in applications, and reading your applied-jobs page
 
 Keys come from .env: GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY for Claude.
 
-Gemini's free tier has a cap per minute and a cap per day for each model. A per-minute 429 is
+Gemini's free tier has a cap per minute and a cap per day for each model: about 20 requests a day
+for a Flash model and 500 for a Flash-Lite one. So each kind of work starts on its own model:
+scoring (one request per job found) on Flash-Lite, resumes and answers on the best Flash model,
+and the browser agent (dozens of requests per application) on another Flash model, then Flash-Lite. A per-minute 429 is
 waited out and retried. When a model's daily cap is used up (or the model isn't offered on the
 free tier), the next model in gemini_fallback_models is tried. When none is left, FatalAIError
 stops the run; jobs that weren't scored aren't logged, so the next run picks them up.
@@ -37,6 +42,9 @@ DEFAULTS = {
     "provider": "gemini",
     "gemini_model": "gemini-3.8-flash",
     "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+    "gemini_browser_model": "gemini-3.6-flash",
+    "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "claude_model": "claude-opus-5-5",
     "seconds_between_calls": 6,
 }
@@ -68,13 +76,16 @@ def browser_model(config: dict) -> tuple[str, str]:
 
 
 def browser_models(config: dict) -> list[str]:
-    """Gemini models for the browser agent, best first. "Lite" models are left out: they fill in forms poorly.
-    Override with ai.gemini_browser_fallback_models."""
+    """Gemini models for the browser agent, best first."""
+    return list(dict.fromkeys([browser_model(config)[1], *ai_config(config)["gemini_browser_fallback_models"]]))
+
+
+def make_scoring_backend(config: dict):
+    """Gemini only: a separate backend for scoring, so that it can't use up the models that write and apply."""
     cfg = ai_config(config)
-    backups = cfg.get("gemini_browser_fallback_models")
-    if backups is None:
-        backups = [m for m in cfg["gemini_fallback_models"] if "lite" not in m]
-    return list(dict.fromkeys([browser_model(config)[1], *backups]))
+    if cfg["provider"] != "gemini" or not cfg["gemini_scoring_models"]:
+        return None
+    return GeminiBackend(cfg["gemini_scoring_models"], seconds_between_calls=float(cfg["seconds_between_calls"]))
 
 
 def make_backend(config: dict, claude_model: str = ""):

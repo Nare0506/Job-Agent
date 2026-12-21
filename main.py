@@ -41,7 +41,7 @@ from dotenv import load_dotenv
 
 import sites
 from browser_profile import free_profile
-from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend
+from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
 from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
@@ -271,7 +271,7 @@ async def run(args: argparse.Namespace) -> int:
     config["_master_resume"] = load_master_resume(BASE_DIR)
     ai = ai_config(config)
     config["_backend"] = make_backend(config)  # shared by tailoring and question answers (one rate limit)
-    tailor = Tailor(config["_master_resume"], backend=config["_backend"])
+    tailor = Tailor(config["_master_resume"], backend=config["_backend"], scoring_backend=make_scoring_backend(config))
     print(f"AI: {ai['provider'].title()} "
           f"({ai['claude_model'] if ai['provider'] == 'claude' else ai['gemini_model']})")
     min_score = config["tailoring"].get("min_match_score", 7)

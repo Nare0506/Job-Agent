@@ -38,7 +38,7 @@ class FakeTailor:
     fail_scoring: Exception | None = None
     fail_tailoring: Exception | None = None
 
-    def __init__(self, master_resume, model="", backend=None):
+    def __init__(self, master_resume, model="", backend=None, scoring_backend=None):
         self.master_resume = master_resume
 
     def score_job(self, job):
@@ -71,6 +71,7 @@ def pipeline(monkeypatch):
 
     monkeypatch.setattr(main, "Tailor", FakeTailor)
     monkeypatch.setattr(main, "make_backend", lambda cfg: None)
+    monkeypatch.setattr(main, "make_scoring_backend", lambda cfg: None)
     monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: list(ctl.jobs))
     monkeypatch.setattr(main, "apply_to_job", fake_apply)
     monkeypatch.setattr(main, "free_profile", lambda: ctl.profile_busy)

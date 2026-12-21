@@ -156,18 +156,20 @@ def load_master_resume(base_dir: Path) -> str:
 # AI calls
 # --------------------------------------------------------------------------------------
 class Tailor:
-    def __init__(self, master_resume: str, model: str = "claude-opus-5-5", backend=None):
+    def __init__(self, master_resume: str, model: str = "claude-opus-5-5", backend=None, scoring_backend=None):
         # backend: an llm.GeminiBackend or llm.ClaudeBackend (see llm.make_backend). Without one,
         # Claude is used with `model`.
         self.backend = backend or ClaudeBackend(model)
+        self.scoring_backend = scoring_backend or self.backend
         self.master_resume = master_resume
         self.roles = parse_master_roles(master_resume)
         if not self.roles:
             logger.warning("Could not read the roles in the EXPERIENCE section; role headers come from the model")
 
-    def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int):
+    def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int,
+               backend=None):
         """One structured-output request (refusals and empty replies raise RuntimeError)."""
-        return self.backend.parse(system=system, context=f"<master_resume>\n{self.master_resume}\n</master_resume>",
+        return (backend or self.backend).parse(system=system, context=f"<master_resume>\n{self.master_resume}\n</master_resume>",
                                   prompt=prompt, schema=schema, effort=effort, max_tokens=max_tokens)
 
     def score_job(self, job: Job) -> FitScore:
@@ -182,7 +184,8 @@ class Tailor:
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."
-        result = self._parse(system=system, prompt=prompt, schema=FitScore, effort="low", max_tokens=4000)
+        result = self._parse(system=system, prompt=prompt, schema=FitScore, effort="low", max_tokens=4000,
+                             backend=self.scoring_backend)
         result.score = max(1, min(10, result.score))
         return result
 

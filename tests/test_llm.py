@@ -144,9 +144,28 @@ def test_overloaded_model_is_replaced_by_the_next(gemini):
     assert gemini.calls[-1]["model"] != gemini.calls[0]["model"]
 
 
-def test_browser_models_leave_out_lite_ones():
-    assert llm.browser_models({}) == ["gemini-3.8-flash", "gemini-3.6-flash"]
-    assert llm.browser_models({"ai": {"gemini_browser_fallback_models": []}}) == ["gemini-3.8-flash"]
+def test_browser_models_end_with_the_ones_that_have_a_large_daily_limit():
+    assert llm.browser_models({}) == ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert llm.browser_models({"ai": {"gemini_browser_fallback_models": []}}) == ["gemini-3.6-flash"]
+
+
+def test_scoring_uses_its_own_models(gemini, master_resume, job):
+    scoring = llm.make_scoring_backend({})
+    assert scoring.models == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    assert llm.make_scoring_backend({"ai": {"provider": "claude"}}) is None
+
+    used = []
+
+    class Fake:
+        def __init__(self, name):
+            self.name = name
+
+        def parse(self, **kw):
+            used.append(self.name)
+            return SCORE
+
+    tailor = Tailor(master_resume, backend=Fake("writing"), scoring_backend=Fake("scoring"))
+    assert tailor.score_job(job).score == 8 and used == ["scoring"]
 
 
 def test_calls_are_spaced_out(gemini):
@@ -208,7 +227,7 @@ def test_answers_and_portal_sync_use_the_given_backend(gemini, job, profile, mas
 
 
 def test_browser_model():
-    assert llm.browser_model({}) == ("gemini", "gemini-3.8-flash")
+    assert llm.browser_model({}) == ("gemini", "gemini-3.6-flash")
     assert llm.browser_model({"ai": {"gemini_browser_model": "g"}}) == ("gemini", "g")
     assert llm.browser_model({"ai": {"provider": "claude"}, "applier": {"model": "claude-y"}}) == ("claude", "claude-y")
 

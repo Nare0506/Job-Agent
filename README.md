@@ -120,6 +120,9 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
 ```json
 "ai": {"provider": "gemini", "gemini_model": "gemini-3.8-flash",
        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+       "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+       "gemini_browser_model": "gemini-3.6-flash",
+       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
        "claude_model": "claude-opus-5-5", "seconds_between_calls": 6}
 ```
 
@@ -131,10 +134,13 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
   jobs are picked up by the next run.
 * `"provider": "claude"` needs `ANTHROPIC_API_KEY` (paid).
 * The provider is used for everything: tailoring, answering application questions, the browser
-  agent that fills in applications (`ai.gemini_browser_model`, default `gemini_model`) and portal
-  sync. Gemini's free daily limit covers a handful of applications a day (each takes 20 to 60
-  steps); when it runs out mid-application, the run stops and that job is tried again first on
-  the next run. Claude is more reliable at filling in forms.
+  agent that fills in applications, and portal sync.
+* Gemini's free daily limits are per model: about 20 requests for a Flash model and 500 for a
+  Flash-Lite one (yours: https://aistudio.google.com/rate-limit). One application takes 20 to 60
+  requests, so each kind of work has its own models: `gemini_scoring_models` rates jobs,
+  `gemini_model` writes resumes and answers questions, and `gemini_browser_model` followed by
+  `gemini_browser_fallback_models` fills in applications. If all run out mid-application, the run
+  stops and that job is tried again first on the next run. Claude is more reliable at filling in forms.
 
 ## Run
 
