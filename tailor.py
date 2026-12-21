@@ -176,6 +176,9 @@ class Tailor:
             "description and rate the fit from 1 to 10. Weigh hard requirements (core skills, years of "
             "experience, seniority, required degrees or clearances, location/visa) most heavily. "
             "7 means a credible, competitive applicant; reserve 9-10 for near-perfect matches. "
+            "Being far overqualified is a poor fit too: if the job is clearly entry-level or junior (it asks "
+            "for about 0-2 years, or its stated pay is at a junior level) and the candidate is well past that, "
+            "score it 5 or lower. Missing pay or years is not a sign of a junior job. "
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."

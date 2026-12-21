@@ -137,6 +137,26 @@ def load_processed(log_path: Path) -> tuple[set[str], set[str]]:
     return urls, identities
 
 
+def load_unfinished(log_path: Path, min_score: int) -> dict[str, int]:
+    """
+    {URL: score} of good matches whose application stopped with an error, so the next run can start with them.
+    Only after a first error: a job that keeps failing must not take the first place in every run.
+    """
+    rows: dict[str, list[dict]] = {}
+    if log_path.exists():
+        with log_path.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                if url := (row.get("URL") or "").strip().lower():
+                    rows.setdefault(url, []).append(row)
+    unfinished = {}
+    for url, history in rows.items():
+        errors = [r for r in history if (r.get("Status") or "").strip().upper() == "ERROR"
+                  and (r.get("Match Score") or "").strip().isdigit()]
+        if len(errors) == 1 and errors[0] is history[-1] and int(errors[0]["Match Score"]) >= min_score:
+            unfinished[url] = int(errors[0]["Match Score"])
+    return unfinished
+
+
 def load_processed_urls(log_path: Path) -> set[str]:
     return load_processed(log_path)[0]
 

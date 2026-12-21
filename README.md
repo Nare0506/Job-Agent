@@ -25,6 +25,7 @@ job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── dice.py                  # Dice search, through Dice's free public job search service
+├── terminal.py              # Terminal questions that ignore keys pressed too early
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
@@ -344,7 +345,8 @@ real run (not a dry run) tries it first, without searching or tailoring again.
 
 Jobs logged as `ERROR` are not treated as done: the next run scores them again if the
 search returns them. Use `--hours-old` (or the dashboard's Hours old box) to search far
-enough back to find them again. The dashboard shows only the latest row for each job.
+enough back to find them again. A good match whose application broke off once is tried
+before the other jobs. The dashboard shows only the latest row for each job.
 
 If the AI can't be used at all (Claude credit balance too low, bad API key, Gemini's free daily
 limit used up on every model), the run

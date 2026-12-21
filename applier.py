@@ -42,6 +42,7 @@ from answers import AnswerDesk, email_configured, fetch_verification_code
 from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
 from gemini_browser import PatientChatGoogle
 from scraper import Job
+from terminal import ask
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,7 @@ def _prompt_terminal(banner: str, question: str) -> str:
     """Print a loud banner and block until the user answers in the terminal."""
     line = "=" * 78
     print(f"\n{line}\n{banner}\n{line}\n{question}\n", flush=True)
-    return input("> ").strip()
+    return ask("> ")
 
 
 def _build_tools(state: dict, desk: AnswerDesk, auto: bool) -> Tools:

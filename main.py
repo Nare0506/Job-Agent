@@ -46,6 +46,7 @@ import scraper
 from scraper import Job, fetch_jobs
 from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
                     safe_filename)
+from terminal import ask
 
 try:
     from applier import RETRY_BROWSER, apply_to_job
@@ -220,7 +221,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         rel = resume_pdf.name
     pdf_note = f"PDF: {rel} | Reason: {reasoning}"
     if not (args.yes or args.auto):
-        choice = input("   Open browser and apply? Review the PDFs first. [y/N/q]: ").strip().lower()
+        choice = ask("   Open browser and apply? Review the PDFs first. [y/N/q]: ").lower()
         if choice == "q":
             raise StopRun("You chose to stop.")
         if choice not in {"y", "yes"}:
@@ -314,6 +315,9 @@ async def run(args: argparse.Namespace) -> int:
         # 1. Discover
         pending_keys = {i["job_obj"].key for i in load_pending()}
         jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice")) if j.key not in pending_keys]
+        # Good matches whose application broke off last time go first (stable sort: the rest keep their order).
+        unfinished = scraper.load_unfinished(LOG_PATH, min_score)
+        jobs.sort(key=lambda j: -unfinished.get(j.key, 0))
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
         if not jobs:
