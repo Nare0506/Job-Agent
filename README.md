@@ -7,9 +7,9 @@ the application in a visible browser with `browser-use`. Run it by hand and it *
 your approval before Submit**, or let it run by itself every day at 4:00 and 10:00 AM Eastern
 (see [Daily unattended runs](#daily-unattended-runs)). Every job is logged to `applications_log.csv`.
 
-**Run it for free, always on:** [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md) puts it on a
-free Oracle Cloud server that tailors resumes at 4:00 and 10:00 AM Eastern and emails them to
-you, with no Mac and no paid API needed.
+**Run it for free, always on:** [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md) puts the whole
+agent (tailoring, applying, dashboard, portal sync) on a free Oracle Cloud server that runs at
+4:00 and 10:00 AM Eastern and emails you what it did, with no Mac and no paid API needed.
 
 ## Folder structure
 
@@ -95,8 +95,11 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
   `gemini_fallback_models` takes over; when all are used up, the run stops and the remaining
   jobs are picked up by the next run.
 * `"provider": "claude"` needs `ANTHROPIC_API_KEY` (paid).
-* Applying with the browser agent (`browser-use`) and answering application questions always use
-  Claude, so they need `ANTHROPIC_API_KEY`. Tailoring alone (`--tailor-only`) doesn't.
+* The provider is used for everything: tailoring, answering application questions, the browser
+  agent that fills in applications (`ai.gemini_browser_model`, default `gemini_model`) and portal
+  sync. Gemini's free daily limit covers a handful of applications a day (each takes 20 to 60
+  steps); when it runs out mid-application, the run stops and that job is tried again first on
+  the next run. Claude is more reliable at filling in forms.
 
 ## Run
 
@@ -200,9 +203,10 @@ minutes before the first run, run the `sudo pmset repeat wakeorpoweron ...` comm
 and log in again when the dashboard says a site's login expired.
 
 Settings in `config.json` under `"schedule"`: `timezone`, `times`, `catch_up_hours`,
-`max_applications_per_run` (10; the cap for each unattended run), and `mode`: `"tailor_only"`
-(the default in this repo: each run runs `main.py --tailor-only --email`, so you get the
-resumes by email and apply yourself) or `"apply"` (each run runs `main.py --auto` and applies).
+`max_applications_per_run` (10; the cap for each unattended run), and `mode`: `"apply"` (each
+run runs `main.py --auto --email`: it applies, then emails you what it submitted and what needs
+you) or `"tailor_only"` (each run runs `main.py --tailor-only --email`: you get the resumes by
+email and apply yourself).
 
 On a Linux server, `bash deploy/setup_server.sh` installs the schedule as a systemd timer instead
 of launchd; see [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md).

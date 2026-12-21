@@ -56,7 +56,7 @@ def test_run_slot_runs_main_auto_once(sandbox, monkeypatch):
     assert scheduler.run_slot("04:00", "2026-12-21 04:00") == 0
     assert scheduler.run_slot("04:00", "2026-12-21 04:00") == 0  # same slot: not run again
     assert len(calls) == 1
-    assert calls[0][-3:] == ["--auto", "--label", "04:00"]
+    assert calls[0][-4:] == ["--auto", "--email", "--label", "04:00"]
     state = json.loads((sandbox / "schedule_state.json").read_text())
     assert state["2026-12-21 04:00"]["status"] == "ok"
     assert (sandbox / "logs" / state["2026-12-21 04:00"]["log"]).exists()

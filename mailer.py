@@ -54,15 +54,35 @@ def _attachment_name(company: str, kind: str, original: Path) -> str:
     return f"{company}_{kind}{original.suffix}"
 
 
+STATUS_TEXT = {
+    "TAILORED": "Resume ready: apply with the attached PDFs",
+    "SUBMITTED": "Submitted",
+    "APPROVED_UNCONFIRMED": "Submitted, but no confirmation page was seen: check it",
+    "ALREADY_APPLIED": "You had already applied",
+    "LOGIN_REQUIRED": "Needs you: the site wants you to log in. Apply by hand with the attached PDFs",
+    "BLOCKED": "Needs you: a CAPTCHA or a question only you can answer. Apply by hand with the attached PDFs",
+    "NOT_SUBMITTED": "Not submitted. Apply by hand with the attached PDFs",
+    "ERROR": "The agent hit an error. Apply by hand with the attached PDFs",
+}
+SUBMITTED = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
+
+
 def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict) -> EmailMessage:
     n = len(tailored)
-    subject = f"Job Hunter: {n} tailored resume{'s' if n != 1 else ''}"
+    submitted = sum(1 for t in tailored if t.get("status") in SUBMITTED)
+    ready = sum(1 for t in tailored if t.get("status", "TAILORED") not in SUBMITTED | {"ALREADY_APPLIED"})
+    parts = []
+    if submitted:
+        parts.append(f"{submitted} submitted")
+    if ready:
+        parts.append(f"{ready} resume{'s' if ready != 1 else ''} for you to apply with")
+    subject = "Job Hunter: " + (", ".join(parts) or f"{n} job{'s' if n != 1 else ''}")
     if result != "ok":
         subject += f" (run {result[:60]})"
     lines = [f"Hi{(' ' + name.split()[0]) if name else ''},", ""]
     if n:
-        lines.append(f"This run found {row.get('New Jobs', 0)} new jobs and tailored a resume and cover letter "
-                     f"for {n} of them. Apply with the attached PDFs:")
+        lines.append(f"This run found {row.get('New Jobs', 0)} new jobs and made a tailored resume and cover "
+                     f"letter for {n} of them:")
     else:
         lines.append("This run didn't tailor any resumes.")
     if result != "ok":
@@ -70,9 +90,11 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
     lines.append("")
     for i, item in enumerate(tailored, 1):
         job = item["job"]
+        status = item.get("status", "TAILORED")
         lines += [f"{i}. {job.title} at {job.company} ({job.location})",
+                  f"   {STATUS_TEXT.get(status, status)}",
                   f"   Match: {item['score']}/10. {item['reasoning']}",
-                  f"   Apply: {job.apply_url or job.url}", ""]
+                  f"   Link: {job.apply_url or job.url}", ""]
     if n > MAX_ATTACHED_JOBS:
         lines.append(f"PDFs are attached for the first {MAX_ATTACHED_JOBS}; the rest are on the server in output/.")
 

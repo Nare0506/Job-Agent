@@ -131,16 +131,17 @@ def run_apply(monkeypatch, job, profile, tmp_path):
     FakeBrowser.instances.clear()
     FakeBrowser.fail_start = False
     monkeypatch.setattr(applier, "Browser", FakeBrowser)
-    monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model))
+    monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model, provider="anthropic"))
+    monkeypatch.setattr(applier, "ChatGoogle", lambda model: SimpleNamespace(model=model, provider="google"))
     monkeypatch.setattr(applier, "AnswerDesk", lambda *a, **k: FakeDesk())
     monkeypatch.setattr(applier, "free_profile", lambda: None)
     monkeypatch.setattr(applier, "browser_executable", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(applier, "profile_dir", lambda: tmp_path / "profile")
 
-    def go(agent_cls, auto=False, answer="y"):
+    def go(agent_cls, auto=False, answer="y", **kw):
         monkeypatch.setattr(applier, "Agent", agent_cls)
         monkeypatch.setattr("builtins.input", lambda prompt="": answer)
-        return asyncio.run(apply_to_job(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "letter", auto=auto))
+        return asyncio.run(apply_to_job(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "letter", auto=auto, **kw))
 
     return go
 
@@ -154,6 +155,19 @@ def test_submitted_after_approval(run_apply):
     b = FakeBrowser.instances[0]
     assert b.kwargs["headless"] is False and b.kwargs["executable_path"] == "/usr/bin/chrome"
     assert b.killed is False  # interactive: the window stays open for you
+
+
+def test_gemini_drives_the_browser_when_configured(run_apply):
+    seen = {}
+
+    class Agent(fake_agent(outcome("not_submitted"))):
+        def __init__(self, task, llm, **kw):
+            seen["llm"] = llm
+            super().__init__(task, llm, **kw)
+
+    run_apply(Agent, auto=True, provider="gemini", model="gemini-3.8-flash", headless=True)
+    assert (seen["llm"].provider, seen["llm"].model) == ("google", "gemini-3.8-flash")
+    assert FakeBrowser.instances[0].kwargs["headless"] is True
 
 
 def test_submitted_without_approval_is_flagged(run_apply):

@@ -4,9 +4,9 @@
 google-genai>=2.30
 anthropic>=2.23.0
 
-# Browser automation agent. The [anthropic] extra lets it drive the browser with Claude.
+# Browser automation agent. The [anthropic] and [google] extras let it drive the browser with Claude or Gemini.
 # browser-use 1.x talks to Chromium over CDP; we only use Playwright to download a Chromium binary.
-browser-use[anthropic]>=1.0.12
+browser-use[anthropic,google]>=1.0.12
 playwright>=1.49
 
 # Job scraping (LinkedIn, Indeed, ...)
