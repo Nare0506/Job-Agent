@@ -100,6 +100,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `workplace_types` | `Remote`, `Hybrid`, `On-Site`. Empty = all |
 | `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
+| `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |
 | `easy_apply_only` | `true` = only jobs you apply to on Dice itself |
 | `willing_to_sponsor_only` | `true` = only jobs marked as sponsoring visas (few employers tick it) |

@@ -29,6 +29,7 @@
     "employment_types": [],
     "employer_types": [],
     "c2c_only": true,
+    "c2c_include_unstated": false,
     "skip_security_clearance": true,
     "skip_local_only": true,
     "easy_apply_only": false,

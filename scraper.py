@@ -170,6 +170,7 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
             job.description = _clean(row["description"]())
         if not job.description:
             logger.debug("Skipping %s @ %s: no description", job.title, job.company)
+            seen.add(job.key)   # don't download and check it again for the next search term
             return
         seen.add(job.key)
         if job.identity:
@@ -182,6 +183,9 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
     if "dice" in sites:
         for row in dice.search_rows(search_cfg, dice_cfg):
             add(row)
+        logger.info("Dice: %d new job(s) match your rules%s", len(jobs), ":" if jobs else "")
+        for job in jobs:
+            logger.info("   %s at %s (%s)", job.title, job.company, job.location)
 
     for term in search_cfg["search_terms"] if jobspy_sites else []:
         for location in search_cfg["locations"]:
