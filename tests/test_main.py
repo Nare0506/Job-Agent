@@ -71,7 +71,7 @@ def pipeline(monkeypatch):
 
     monkeypatch.setattr(main, "Tailor", FakeTailor)
     monkeypatch.setattr(main, "make_backend", lambda cfg: None)
-    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log: list(ctl.jobs))
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: list(ctl.jobs))
     monkeypatch.setattr(main, "apply_to_job", fake_apply)
     monkeypatch.setattr(main, "free_profile", lambda: ctl.profile_busy)
     monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail(f"unexpected prompt: {prompt}"))
@@ -217,7 +217,7 @@ def test_no_new_jobs(pipeline, capsys):
 
 def test_hours_old_override(pipeline, monkeypatch):
     seen = {}
-    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log: seen.update(cfg) or [])
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: seen.update(cfg) or [])
     pipeline.run(dry_run=True, hours_old=72)
     assert seen["hours_old"] == 72
 

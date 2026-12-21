@@ -13,12 +13,31 @@
     ],
     "sites": [
       "indeed",
-      "linkedin"
+      "linkedin",
+      "dice"
     ],
     "results_per_search": 15,
     "hours_old": 24,
     "country_indeed": "USA",
     "is_remote": false
+  },
+  "dice": {
+    "search_terms": ["DevOps Engineer", "Platform Engineer", "Infrastructure Engineer", "Release Engineer",
+                     "Kubernetes Engineer", "Site Reliability Engineer"],
+    "locations": [],
+    "workplace_types": [],
+    "employment_types": [],
+    "employer_types": [],
+    "c2c_only": true,
+    "skip_security_clearance": true,
+    "skip_local_only": true,
+    "easy_apply_only": false,
+    "willing_to_sponsor_only": false,
+    "title_must_contain": ["devops", "devsecops", "platform", "infrastructure", "infra ", "kubernetes",
+                           "openshift", "sre", "site reliability", "release engineer", "cloud"],
+    "exclude_companies": [],
+    "exclude_title_words": ["power platform", "project manager", "materials manager"],
+    "results_per_search": 25
   },
   "ai": {
     "provider": "gemini",
