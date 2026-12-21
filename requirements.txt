@@ -1,6 +1,7 @@
 # Python 3.11+ required (browser-use 1.x needs >=3.11)
 
-# Claude API (resume scoring + tailoring)
+# AI for resume scoring + tailoring: Google Gemini (free tier, the default) or Claude
+google-genai>=3.12.0
 anthropic>=2.23.0
 
 # Browser automation agent. The [anthropic] extra lets it drive the browser with Claude.

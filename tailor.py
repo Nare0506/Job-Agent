@@ -1,8 +1,8 @@
 """
 tailor.py - Fit scoring, resume/cover-letter tailoring and PDF rendering.
 
-1. score_job()       Claude rates the job 1-10 for fit against the master resume.
-2. tailor_resume()   For jobs at or above the threshold, Claude rewrites (never invents)
+1. score_job()       The AI (Gemini or Claude, see llm.py) rates the job 1-10 for fit against the master resume.
+2. tailor()          For jobs at or above the threshold, the AI rewrites (never invents)
                      resume content and drafts a short cover letter.
 3. render_*_pdf()    reportlab turns the result into clean, ATS-friendly PDFs.
 
@@ -21,7 +21,6 @@ import re
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-import anthropic
 from pydantic import BaseModel, Field
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -30,17 +29,13 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import HRFlowable, ListFlowable, ListItem, Paragraph, SimpleDocTemplate, Spacer
 
+from llm import ClaudeBackend
 from scraper import Job
 
 logger = logging.getLogger(__name__)
 
-# Server-side fallback: if the main model declines a request for policy reasons, the API
-# retries on its default fallback model instead of returning a refusal.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-
-
 # --------------------------------------------------------------------------------------
-# Structured output schemas (Claude's replies are validated against these)
+# Structured output schemas (the AI's replies are validated against these)
 # --------------------------------------------------------------------------------------
 class FitScore(BaseModel):
     score: int = Field(description="Overall fit from 1 (no fit) to 10 (perfect fit)")
@@ -158,43 +153,22 @@ def load_master_resume(base_dir: Path) -> str:
 
 
 # --------------------------------------------------------------------------------------
-# Claude calls
+# AI calls
 # --------------------------------------------------------------------------------------
 class Tailor:
-    def __init__(self, master_resume: str, model: str = "claude-opus-5-5"):
-        # Reads ANTHROPIC_API_KEY (or an `ant auth login` profile) automatically.
-        self.client = anthropic.Anthropic()
-        self.model = model
+    def __init__(self, master_resume: str, model: str = "claude-opus-5-5", backend=None):
+        # backend: an llm.GeminiBackend or llm.ClaudeBackend (see llm.make_backend). Without one,
+        # Claude is used with `model`.
+        self.backend = backend or ClaudeBackend(model)
         self.master_resume = master_resume
         self.roles = parse_master_roles(master_resume)
         if not self.roles:
             logger.warning("Could not read the roles in the EXPERIENCE section; role headers come from the model")
 
     def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int):
-        """One structured-output request with refusal handling."""
-        response = self.client.beta.messages.parse(
-            model=self.model,
-            max_tokens=max_tokens,
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-            output_config={"effort": effort},
-            system=[
-                # The master resume is identical on every call, so cache it.
-                {"type": "text", "text": system},
-                {
-                    "type": "text",
-                    "text": f"<master_resume>\n{self.master_resume}\n</master_resume>",
-                    "cache_control": {"type": "ephemeral"},
-                },
-            ],
-            messages=[{"role": "user", "content": prompt}],
-            output_format=schema,
-        )
-        if response.stop_reason == "refusal":
-            raise RuntimeError("Claude declined this request")
-        if response.stop_reason == "max_tokens" or response.parsed_output is None:
-            raise RuntimeError(f"No valid structured output (stop_reason={response.stop_reason})")
-        return response.parsed_output
+        """One structured-output request (refusals and empty replies raise RuntimeError)."""
+        return self.backend.parse(system=system, context=f"<master_resume>\n{self.master_resume}\n</master_resume>",
+                                  prompt=prompt, schema=schema, effort=effort, max_tokens=max_tokens)
 
     def score_job(self, job: Job) -> FitScore:
         system = (

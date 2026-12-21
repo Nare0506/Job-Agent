@@ -53,7 +53,16 @@ def schedule_config() -> dict:
         "timezone": cfg.get("timezone") or "America/New_York",
         "times": sorted(cfg.get("times") or ["04:00", "10:00"]),
         "catch_up_hours": float(cfg.get("catch_up_hours", 4)),
+        # "apply": find, tailor and apply (main.py --auto). "tailor_only": find jobs and tailor
+        # resumes, then email them to you, never applying (main.py --tailor-only --email).
+        "mode": "tailor_only" if str(cfg.get("mode", "")).lower().replace("-", "_") == "tailor_only" else "apply",
     }
+
+
+def main_args(label: str) -> list[str]:
+    mode = schedule_config()["mode"]
+    flags = ["--tailor-only", "--email"] if mode == "tailor_only" else ["--auto"]
+    return [*flags, "--label", label]
 
 
 def _load_state() -> dict:
@@ -93,7 +102,7 @@ def _key(slot: datetime) -> str:
 
 
 def run_slot(label: str, key: str | None = None) -> int:
-    """Run main.py --auto once, holding a lock so two runs never overlap."""
+    """Run main.py (--auto, or --tailor-only --email) once, holding a lock so two runs never overlap."""
     LOG_DIR.mkdir(exist_ok=True)
     with LOCK_PATH.open("w") as lock:
         try:
@@ -110,7 +119,7 @@ def run_slot(label: str, key: str | None = None) -> int:
         log_file = LOG_DIR / f"run_{datetime.now().strftime('%Y-%m-%d_%H%M')}.log"
         print(f"Starting the {label} run. Output: {log_file}")
         with log_file.open("w", encoding="utf-8") as out:
-            proc = subprocess.run([sys.executable, "-u", str(BASE_DIR / "main.py"), "--auto", "--label", label],
+            proc = subprocess.run([sys.executable, "-u", str(BASE_DIR / "main.py"), *main_args(label)],
                                   cwd=BASE_DIR, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if key:
             state = _load_state()
@@ -140,7 +149,8 @@ def _local_times(cfg: dict) -> list[str]:
 
 def install() -> None:
     if sys.platform != "darwin":
-        print("install sets up launchd, which is macOS only. On Linux, add this line with `crontab -e`:\n"
+        print("install sets up launchd, which is macOS only. On a Linux server, run deploy/setup_server.sh "
+              "(a systemd timer), or add this line with `crontab -e`:\n"
               f"*/15 * * * * cd {BASE_DIR} && {sys.executable} scheduler.py tick >> logs/scheduler.log 2>&1")
         return
     LOG_DIR.mkdir(exist_ok=True)

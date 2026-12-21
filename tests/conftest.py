@@ -88,6 +88,7 @@ def sandbox(tmp_path, monkeypatch):
     # main.py keeps per-run counters in module globals.
     main.RUN_COUNTS.clear()
     main.RUN_SUBMITTED.clear()
+    main.RUN_TAILORED.clear()
     return tmp_path
 
 

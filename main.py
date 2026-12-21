@@ -13,6 +13,8 @@ Usage:
     python main.py --hours-old 72  # search further back than config.json (e.g. to retry ERROR jobs)
     python main.py --auto          # nobody at the keyboard: the agent answers every question and
                                    # submits by itself (this is what the daily schedule runs)
+    python main.py --tailor-only   # find jobs and tailor resumes only, never apply (the cloud server runs this)
+    python main.py --tailor-only --email   # ...and email the new resumes to you
     python main.py --report        # how many applications were submitted, per day and per run
 
 If the browser can't be opened for a job (for example the "Log in to job sites" window still has
@@ -38,12 +40,17 @@ import anthropic
 from dotenv import load_dotenv
 
 import sites
-from applier import RETRY_BROWSER, apply_to_job
 from browser_profile import free_profile
+from llm import FatalAIError, ai_config, make_backend
 import scraper
 from scraper import Job, fetch_jobs
 from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
                     safe_filename)
+
+try:
+    from applier import RETRY_BROWSER, apply_to_job
+except ImportError:  # browser-use isn't installed (a tailor-only server install)
+    RETRY_BROWSER, apply_to_job = "RETRY_BROWSER", None
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output"
@@ -82,6 +89,7 @@ def _upgrade_log_header() -> None:
 
 RUN_COUNTS: Counter = Counter()
 RUN_SUBMITTED: list[str] = []
+RUN_TAILORED: list[dict] = []   # resumes made without applying (--dry-run / --tailor-only), for the email
 
 
 def log_application(job: Job, score: int | str, status: str, notes: str = "") -> None:
@@ -162,15 +170,18 @@ def load_json(name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-class FatalAPIError(Exception):
-    """The Claude API can't be used at all right now (no credits, bad key), so stop the run."""
+# The AI can't be used at all right now (no credits, bad key, free quota used up), so stop the run.
+FatalAPIError = FatalAIError
 
 
 def fatal_api_reason(exc: Exception) -> str | None:
     """Return a human-readable reason if this error will fail every job, else None."""
     text = str(exc)
+    if isinstance(exc, FatalAIError):
+        return text
     if isinstance(exc, anthropic.BadRequestError) and "credit balance" in text.lower():
-        return "Your Anthropic API credit balance is too low. Add credits under Plans & Billing in the Claude Console."
+        return ("Your Anthropic API credit balance is too low. Add credits under Plans & Billing in the Claude "
+                'Console, or switch to the free Gemini tier: set "ai": {"provider": "gemini"} in config.json.')
     if isinstance(exc, anthropic.AuthenticationError):
         return "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env."
     if isinstance(exc, anthropic.PermissionDeniedError):
@@ -213,7 +224,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         job, profile, resume_pdf, cover_pdf, cover_text,
         model=config["applier"]["model"], max_steps=config["applier"].get("max_steps", 60),
         master_resume=config["_master_resume"],
-        answer_model=config["applier"].get("answer_model") or config["tailoring"]["model"],
+        answer_model=config["applier"].get("answer_model") or config["tailoring"].get("model") or "claude-opus-5-5",
         auto=args.auto,
     )
     print(f"   Result: {status} - {notes}")
@@ -231,7 +242,10 @@ async def run(args: argparse.Namespace) -> int:
     config = load_json("config.json")
     profile = load_json("candidate_profile.json")
     config["_master_resume"] = load_master_resume(BASE_DIR)
-    tailor = Tailor(config["_master_resume"], model=config["tailoring"]["model"])
+    ai = ai_config(config)
+    tailor = Tailor(config["_master_resume"], backend=make_backend(config))
+    print(f"AI: {ai['provider'].title()} "
+          f"({ai['claude_model'] if ai['provider'] == 'claude' else ai['gemini_model']})")
     min_score = config["tailoring"].get("min_match_score", 7)
     max_apps = args.max_apps or (args.auto and config.get("schedule", {}).get("max_applications_per_run")) \
         or config["applier"].get("max_applications_per_run", 5)
@@ -243,6 +257,9 @@ async def run(args: argparse.Namespace) -> int:
     applied = 0
     try:
         if not args.dry_run:
+            if apply_to_job is None:
+                raise StopRun("Applying needs browser-use (pip install -r requirements.txt). "
+                              "To only tailor resumes, run: python main.py --tailor-only", code=2)
             # Check the browser before anything costs API credits.
             busy = free_profile()
             if busy:
@@ -315,6 +332,8 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"   Site: {sites.describe(job.url, job.apply_url, job.site)['hint']}")
                 rel = resume_pdf.relative_to(OUTPUT_DIR).as_posix()
                 log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {rel} | Reason: {fit.reasoning}")
+                RUN_TAILORED.append({"job": job, "score": fit.score, "reasoning": fit.reasoning,
+                                     "resume_pdf": resume_pdf, "cover_pdf": cover_pdf})
                 continue
 
             # 4-5. Per-job go/no-go, then the browser application
@@ -338,7 +357,7 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
         "Started": started.strftime("%Y-%m-%d %H:%M"),
         "Finished": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "Label": args.label or ("scheduled" if args.auto else "manual"),
-        "Mode": "dry run" if args.dry_run else ("auto" if args.auto else "interactive"),
+        "Mode": "tailor only" if args.tailor_only else "dry run" if args.dry_run else ("auto" if args.auto else "interactive"),
         "New Jobs": c["_new"],
         "Duplicates Skipped": c["_duplicates"],
         "Low Score": c["SKIPPED_LOW_SCORE"],
@@ -356,9 +375,21 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
         if new:
             w.writeheader()
         w.writerow(row)
+    if args.dry_run:
+        print(f"\nThis run: {row['Tailored']} resumes tailored, {row['Low Score']} below the match score, "
+              f"{row['Errors']} errors, {row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled "
+              "earlier were skipped).")
+        return row
     print(f"\nThis run: {row['Submitted']} submitted, {row['Needs You']} need you, {row['Errors']} errors, "
           f"{row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled earlier were skipped).")
     return row
+
+
+def profile_name() -> str:
+    try:
+        return load_json("candidate_profile.json")["personal"]["full_name"]
+    except Exception:
+        return ""
 
 
 def notify(title: str, message: str) -> None:
@@ -420,6 +451,10 @@ def report(days: int = 7) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="AI job application agent")
     parser.add_argument("--dry-run", action="store_true", help="Score and tailor only; never open a browser")
+    parser.add_argument("--tailor-only", action="store_true",
+                        help="Only find jobs and tailor resumes + cover letters; never apply (what the cloud server runs)")
+    parser.add_argument("--email", action="store_true",
+                        help="Email the tailored resumes from this run to you (needs EMAIL_* in .env)")
     parser.add_argument("--max-apps", type=int, default=0, help="Max browser applications this run")
     parser.add_argument("--yes", action="store_true", help="Skip the per-job 'apply?' prompt (Submit gate stays on)")
     parser.add_argument("--hours-old", type=int, default=0, help="Override config.json search.hours_old for this run")
@@ -429,6 +464,8 @@ def main() -> None:
     parser.add_argument("--report", action="store_true", help="Show how many applications were submitted, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
+    if args.tailor_only:
+        args.dry_run = True
     if args.report:
         report()
         return
@@ -454,6 +491,9 @@ def main() -> None:
         print(f"\nSTOPPED: {exc}\nThe remaining jobs were not logged, so they will be tried again on the next run.")
     finally:
         row = record_run(args, started, result)
+        if args.email:
+            from mailer import email_results
+            email_results(RUN_TAILORED, row, result, profile_name())
         if args.auto:
             notify(f"Job Hunter {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))
