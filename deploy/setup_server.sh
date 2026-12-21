@@ -2,7 +2,7 @@
 # setup_server.sh - Run JobAstra around the clock on a small Linux server (made for an
 # Oracle Cloud Always Free or Google Cloud free tier Ubuntu VM; works on any Ubuntu/Debian server).
 #
-#   git clone https://github.com/nare0506/job-agent.git && cd job-agent && bash deploy/setup_server.sh
+#   sudo apt-get install -y git && git clone https://github.com/nare0506/job-agent.git && cd job-agent && bash deploy/setup_server.sh
 #
 # What it does (safe to run again, e.g. after a git pull). config.json "schedule"."mode" decides
 # how much it installs:
@@ -50,7 +50,7 @@ fi
 
 say "Installing system packages"
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git python3 python3-venv python3-pip tzdata ca-certificates >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl nano python3 python3-venv python3-pip tzdata ca-certificates >/dev/null
 if [ "$MODE" = "apply" ]; then
   # A virtual screen for the browser, VNC to see it from your Mac, and fonts so pages render.
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb x11vnc fonts-liberation fonts-noto-color-emoji >/dev/null

@@ -82,6 +82,7 @@ ssh -i ~/ssh-key-2026-12-21.key ubuntu@YOUR.SERVER.IP
 Type `yes` the first time. You're now on the server. Run:
 
 ```bash
+sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/nare0506/job-agent.git
 cd job-agent
 bash deploy/setup_server.sh
