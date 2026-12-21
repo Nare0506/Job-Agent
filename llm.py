@@ -118,13 +118,27 @@ class ClaudeBackend:
 _RETRY_DELAY = re.compile(r"retry(?:Delay)?['\"]?\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
+def clean_key(name: str) -> str:
+    """The key from the environment without the invisible characters a paste can add."""
+    key = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", os.environ.get(name) or "")
+    key = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2060\ufeff]", "", key).strip().strip("'\"").strip()
+    if not key:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9._\-]+", key):
+        raise FatalAIError(f"{name} in .env contains characters that don't belong in a key. Copy the key again from "
+                           "https://aistudio.google.com/apikey and replace that line in .env.")
+    os.environ[name] = key  # the browser agent reads it from here too
+    return key
+
+
 class GeminiBackend:
     name = "Gemini"
     max_waits = 4           # per-minute 429s and 5xx errors waited out per request
     max_wait_seconds = 90
 
     def __init__(self, models: list[str], seconds_between_calls: float = 6.0):
-        if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        key = clean_key("GOOGLE_API_KEY") or clean_key("GEMINI_API_KEY")  # same order as Google's library
+        if not key:
             raise FatalAIError("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/apikey "
                                "and put it in .env as GEMINI_API_KEY=...")
         from google import genai
@@ -217,6 +231,8 @@ def classify_gemini_error(exc) -> str:
     low = text.lower()
     if code in (401, 403) or "api key not valid" in low or "api_key_invalid" in low:
         return "fatal"
+    if code == 400 and "<html" in low:  # Google's web page error: the request (its key) is malformed
+        return "fatal"
     if code == 400 and ("location is not supported" in low or "billing" in low):
         return "fatal"
     if code == 404:
@@ -234,6 +250,9 @@ def gemini_fatal_message(exc) -> str:
     low = str(exc).lower()
     if "location is not supported" in low:
         return "The Gemini API isn't offered in this server's region. Use a server in the US."
+    if "<html" in low:
+        return ("Google couldn't read the request, which usually means GEMINI_API_KEY in .env was pasted wrongly. "
+                "Copy the key again from https://aistudio.google.com/apikey and replace that line in .env.")
     return ("The Gemini API key was rejected. Check GEMINI_API_KEY in .env "
             f"(create one at https://aistudio.google.com/apikey). Details: {short(exc)}")
 
@@ -241,3 +260,36 @@ def gemini_fatal_message(exc) -> str:
 def retry_delay(exc) -> float:
     match = _RETRY_DELAY.search(str(exc))
     return float(match.group(1)) + 1 if match else 30.0
+
+
+def check() -> int:
+    """Is the AI key usable? 0 = yes, 1 = the key is missing or wrong, 2 = couldn't tell (e.g. no network)."""
+    import json
+    from pathlib import Path
+
+    from dotenv import load_dotenv
+
+    base = Path(__file__).resolve().parent
+    load_dotenv(base / ".env")
+    cfg = ai_config(json.loads((base / "config.json").read_text(encoding="utf-8")))
+    if cfg["provider"] != "gemini":
+        print("Using Claude; the Gemini key isn't needed.")
+        return 0
+    try:
+        backend = GeminiBackend([cfg["gemini_model"]])
+        backend.client.models.get(model=cfg["gemini_model"])
+    except FatalAIError as exc:
+        print(exc)
+        return 1
+    except Exception as exc:
+        if classify_gemini_error(exc) == "fatal":
+            print(gemini_fatal_message(exc))
+            return 1
+        print(f"Couldn't check the Gemini key: {short(exc)}")
+        return 2
+    print("Gemini key: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(check())   # python llm.py: check the key

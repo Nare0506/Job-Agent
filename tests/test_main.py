@@ -274,3 +274,11 @@ def test_record_run_and_report(sandbox, job, capsys):
     assert "Applications submitted today" in out and ": 1" in out
     assert "Need you today" in out and "Beta - DevOps Engineer: LOGIN_REQUIRED" in out
     assert "Latest runs" in out
+
+
+def test_ai_failing_on_every_job_stops_the_run(pipeline, sandbox):
+    pipeline.jobs = jobs("A", "B", "C", "D", "E")
+    FakeTailor.fail_scoring = RuntimeError("400 Bad Request")
+    with pytest.raises(main.FatalAPIError, match="3 jobs in a row.*400 Bad Request"):
+        pipeline.run(dry_run=True)
+    assert len(log_rows(sandbox)) == 2

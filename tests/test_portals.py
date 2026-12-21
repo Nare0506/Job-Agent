@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -111,3 +115,39 @@ def test_sync_refuses_while_profile_is_open(monkeypatch, capsys):
     monkeypatch.setattr(portals, "profile_in_use", lambda: True)
     assert portals.run_sync([]) == 2
     assert portals.run_sync(["myspace"]) == 2
+
+
+def _login(sandbox, monkeypatch, script, stdin=subprocess.PIPE):
+    """Run the real login command with a stand-in browser."""
+    exe = sandbox / "browser.sh"
+    exe.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+    exe.chmod(0o755)
+    code = ("import sys, portals, pathlib\n"
+            f"portals.browser_executable = lambda: {str(exe)!r}\n"
+            f"portals.profile_dir = lambda: pathlib.Path({str(sandbox)!r})\n"
+            "portals.profile_in_use = lambda: False\n"
+            "portals.close_profile_browser = lambda: True\n"
+            "portals.STARTUP_SECONDS = 0.5\n"
+            "sys.argv = ['portals.py', 'login']\n"
+            "portals.main()\n")
+    return subprocess.Popen([sys.executable, "-c", code], cwd=Path(portals.__file__).parent, text=True, stdin=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "DISPLAY": ":99"})
+
+
+def test_login_says_when_the_browser_is_blocked(sandbox, monkeypatch):
+    proc = _login(sandbox, monkeypatch, "echo 'FATAL: No usable sandbox!' >&2; exit 134")
+    out = proc.communicate(timeout=30)[0]
+    assert proc.returncode == 2 and "setup_server.sh" in out and "Logins saved" not in out
+
+
+def test_login_window_closed_by_hand_exits_cleanly(sandbox, monkeypatch):
+    proc = _login(sandbox, monkeypatch, "sleep 1.5")
+    proc.wait(timeout=30)   # stdin stays open, as it does under the dashboard
+    out = proc.stdout.read()
+    assert proc.returncode == 0 and "Logins saved" in out and "Fatal Python error" not in out
+
+
+def test_login_done_closes_the_window(sandbox, monkeypatch):
+    proc = _login(sandbox, monkeypatch, "exec sleep 60")
+    out = proc.communicate("done\n", timeout=30)[0]
+    assert proc.returncode == 0 and "Closing the login window" in out

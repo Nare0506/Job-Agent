@@ -40,10 +40,12 @@ import argparse
 import csv
 import json
 import logging
+import os
 import random
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import date, datetime
@@ -440,6 +442,23 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
 # --------------------------------------------------------------------------------------
 # Login (a plain browser window, no automation attached)
 # --------------------------------------------------------------------------------------
+STARTUP_SECONDS = 4  # a browser that quits sooner than this never showed a window
+
+
+def browser_failure(code: int, errors) -> str:
+    """What to tell the user when the login browser quit right after starting."""
+    errors.seek(0)
+    text = errors.read().decode("utf-8", errors="replace")
+    if "No usable sandbox" in text:
+        return ("The browser couldn't start: this server's security settings block it. Nothing was logged in.\n"
+                "Fix it by running this on the server, then try again:  cd ~/job-agent && bash deploy/setup_server.sh")
+    if "Missing X server" in text or "cannot open display" in text.lower():
+        return ("The browser couldn't start: the server's screen isn't running. Nothing was logged in.\n"
+                "Start it with:  sudo systemctl restart job-agent-display job-agent-vnc")
+    lines = [l for l in text.splitlines() if l.strip() and "dbus" not in l][-5:]
+    return f"The browser closed right after starting (exit code {code}). Nothing was logged in.\n" + "\n".join(lines)
+
+
 def run_login(portals: list[str]) -> int:
     settings = load_settings()
     portals = portals or settings["enabled"]
@@ -448,10 +467,20 @@ def run_login(portals: list[str]) -> int:
         return 2
     urls = [settings["sites"][p]["login_url"] for p in portals if p in settings["sites"]]
     exe = browser_executable()
-    proc = subprocess.Popen(
-        [exe, f"--user-data-dir={profile_dir()}", "--no-first-run", "--no-default-browser-check", *urls],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        print("There is no screen to show the browser on. On the server, run:  DISPLAY=:99 .venv/bin/python portals.py login")
+        return 2
+    cmd = [exe, f"--user-data-dir={profile_dir()}", "--no-first-run", "--no-default-browser-check"]
+    if sys.platform.startswith("linux"):  # the server's virtual screen has no window manager to size the window
+        cmd += ["--window-position=0,0", "--window-size=1280,800", "--disable-dev-shm-usage", "--disable-gpu"]
+    errors = tempfile.TemporaryFile()
+    started = time.monotonic()
+    proc = subprocess.Popen([*cmd, *urls], stdout=subprocess.DEVNULL, stderr=errors)
+    while proc.poll() is None and time.monotonic() - started < STARTUP_SECONDS:
+        time.sleep(0.1)
+    if proc.poll() is not None:
+        print(browser_failure(proc.returncode, errors), flush=True)
+        return 2
     line = "=" * 78
     names = ", ".join(settings["sites"][p]["name"] for p in portals if p in settings["sites"])
     print(f"\n{line}\n{LOGIN_MARKER}\n{line}\n"
@@ -464,11 +493,13 @@ def run_login(portals: list[str]) -> int:
     typed = threading.Event()
 
     def wait_for_enter() -> None:
+        # os.read, not input(): Python aborts at exit if a thread is still blocked inside input().
+        print("> ", end="", flush=True)
         try:
-            input("> ")
-        except EOFError:
-            return  # no terminal (e.g. stdin closed): wait for the window to close instead
-        typed.set()
+            if os.read(sys.stdin.fileno(), 1024):
+                typed.set()
+        except (OSError, ValueError, AttributeError):
+            pass  # no terminal (e.g. stdin closed): wait for the window to close instead
 
     threading.Thread(target=wait_for_enter, daemon=True).start()
     try:

@@ -197,6 +197,10 @@ def fatal_api_reason(exc: Exception) -> str | None:
 # --------------------------------------------------------------------------------------
 # Pipeline
 # --------------------------------------------------------------------------------------
+# Something is wrong with the AI itself, not with one job: stop instead of failing every job.
+MAX_SCORING_FAILURES = 3
+
+
 class StopRun(Exception):
     """Stop the run early: the user typed q (code 0), or the browser can't be opened (code 2)."""
 
@@ -310,6 +314,7 @@ async def run(args: argparse.Namespace) -> int:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
+        scoring_failures = 0
         for i, job in enumerate(jobs, 1):
             if applied >= max_apps:
                 print(f"\nReached max applications for this run ({max_apps}).")
@@ -323,8 +328,13 @@ async def run(args: argparse.Namespace) -> int:
                 if reason := fatal_api_reason(exc):
                     raise FatalAPIError(reason) from exc  # not logged, so the job is retried next run
                 logger.warning("Scoring failed: %s", exc)
+                scoring_failures += 1
+                if scoring_failures >= MAX_SCORING_FAILURES:
+                    raise FatalAPIError(f"The AI failed on {scoring_failures} jobs in a row. Last error: "
+                                        f"{type(exc).__name__}: {' '.join(str(exc).split())[:400]}") from exc
                 log_application(job, "", "ERROR", f"Scoring failed: {exc}")
                 continue
+            scoring_failures = 0
             print(f"   Match score: {fit.score}/10 - {fit.reasoning}")
             if fit.score < min_score:
                 log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
