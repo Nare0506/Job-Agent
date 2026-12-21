@@ -41,7 +41,7 @@ from dotenv import load_dotenv
 
 import sites
 from browser_profile import free_profile
-from llm import FatalAIError, ai_config, make_backend
+from llm import FatalAIError, ai_config, browser_model, make_backend
 import scraper
 from scraper import Job, fetch_jobs
 from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
@@ -89,7 +89,7 @@ def _upgrade_log_header() -> None:
 
 RUN_COUNTS: Counter = Counter()
 RUN_SUBMITTED: list[str] = []
-RUN_TAILORED: list[dict] = []   # resumes made without applying (--dry-run / --tailor-only), for the email
+RUN_TAILORED: list[dict] = []   # every job this run made a resume for, with its outcome, for the --email summary
 
 
 def log_application(job: Job, score: int | str, status: str, notes: str = "") -> None:
@@ -174,6 +174,11 @@ def load_json(name: str) -> dict:
 FatalAPIError = FatalAIError
 
 
+def quota_used_up(text: str) -> bool:
+    low = (text or "").lower()
+    return "resource_exhausted" in low or ("429" in low and "quota" in low)
+
+
 def fatal_api_reason(exc: Exception) -> str | None:
     """Return a human-readable reason if this error will fail every job, else None."""
     text = str(exc)
@@ -220,14 +225,23 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
             return False
 
     # The agent pauses for your terminal approval before Submit (unless --auto).
+    provider, model = browser_model(config)
     status, notes = await apply_to_job(
         job, profile, resume_pdf, cover_pdf, cover_text,
-        model=config["applier"]["model"], max_steps=config["applier"].get("max_steps", 60),
+        model=model, max_steps=config["applier"].get("max_steps", 60),
         master_resume=config["_master_resume"],
-        answer_model=config["applier"].get("answer_model") or config["tailoring"].get("model") or "claude-opus-5-5",
+        answer_model=config["applier"].get("answer_model") or "claude-opus-5-5",
         auto=args.auto,
+        provider=provider,
+        answer_backend=config.get("_backend"),
+        headless=bool(config["applier"].get("headless", False)),
     )
     print(f"   Result: {status} - {notes}")
+    if status == "ERROR" and quota_used_up(notes):
+        # The free AI quota ran out mid-application: nothing was submitted, so try this job again next run.
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        raise FatalAIError("The Gemini free tier's limit was reached while filling in an application. The run "
+                           "stopped; that job and the rest are tried again on the next run.")
     if status == RETRY_BROWSER:
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
         log_application(job, score, status, f"{pdf_note} | Nothing was sent. Will try again on the next run. {notes}")
@@ -235,6 +249,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
     forget_pending(job)
     log_application(job, score, status, f"{pdf_note} | {notes}")
+    RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning, "resume_pdf": resume_pdf,
+                         "cover_pdf": cover_pdf, "status": status, "notes": notes})
     return True
 
 
@@ -243,7 +259,8 @@ async def run(args: argparse.Namespace) -> int:
     profile = load_json("candidate_profile.json")
     config["_master_resume"] = load_master_resume(BASE_DIR)
     ai = ai_config(config)
-    tailor = Tailor(config["_master_resume"], backend=make_backend(config))
+    config["_backend"] = make_backend(config)  # shared by tailoring and question answers (one rate limit)
+    tailor = Tailor(config["_master_resume"], backend=config["_backend"])
     print(f"AI: {ai['provider'].title()} "
           f"({ai['claude_model'] if ai['provider'] == 'claude' else ai['gemini_model']})")
     min_score = config["tailoring"].get("min_match_score", 7)
@@ -333,7 +350,7 @@ async def run(args: argparse.Namespace) -> int:
                 rel = resume_pdf.relative_to(OUTPUT_DIR).as_posix()
                 log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {rel} | Reason: {fit.reasoning}")
                 RUN_TAILORED.append({"job": job, "score": fit.score, "reasoning": fit.reasoning,
-                                     "resume_pdf": resume_pdf, "cover_pdf": cover_pdf})
+                                     "resume_pdf": resume_pdf, "cover_pdf": cover_pdf, "status": "TAILORED"})
                 continue
 
             # 4-5. Per-job go/no-go, then the browser application

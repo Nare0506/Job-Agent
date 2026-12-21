@@ -53,15 +53,15 @@ def schedule_config() -> dict:
         "timezone": cfg.get("timezone") or "America/New_York",
         "times": sorted(cfg.get("times") or ["04:00", "10:00"]),
         "catch_up_hours": float(cfg.get("catch_up_hours", 4)),
-        # "apply": find, tailor and apply (main.py --auto). "tailor_only": find jobs and tailor
-        # resumes, then email them to you, never applying (main.py --tailor-only --email).
+        # "apply": find, tailor and apply (main.py --auto --email). "tailor_only": find jobs and
+        # tailor resumes, then email them to you, never applying (main.py --tailor-only --email).
         "mode": "tailor_only" if str(cfg.get("mode", "")).lower().replace("-", "_") == "tailor_only" else "apply",
     }
 
 
 def main_args(label: str) -> list[str]:
     mode = schedule_config()["mode"]
-    flags = ["--tailor-only", "--email"] if mode == "tailor_only" else ["--auto"]
+    flags = ["--tailor-only", "--email"] if mode == "tailor_only" else ["--auto", "--email"]
     return [*flags, "--label", label]
 
 

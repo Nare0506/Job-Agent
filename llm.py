@@ -1,14 +1,18 @@
 """
-llm.py - The AI behind scoring and tailoring: Google Gemini (free tier, the default) or Claude.
+llm.py - The AI behind the agent: Google Gemini (free tier, the default) or Claude.
 
 config.json:
     "ai": {
         "provider": "gemini",                  # "gemini" (free with a Google AI Studio key) or "claude"
         "gemini_model": "gemini-3.8-flash",
         "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+        "gemini_browser_model": "",            # model that fills in applications (default: gemini_model)
         "claude_model": "claude-opus-5-5",
         "seconds_between_calls": 6             # stay under the free tier's requests-per-minute cap
     }
+
+The provider is used for everything: scoring and tailoring, answering application questions,
+the browser agent that fills in applications, and reading your applied-jobs pages (portal sync).
 
 Keys come from .env: GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY for Claude.
 
@@ -55,10 +59,19 @@ def ai_config(config: dict) -> dict:
     return cfg
 
 
-def make_backend(config: dict):
+def browser_model(config: dict) -> tuple[str, str]:
+    """(provider, model) for the browser agent that fills in applications."""
     cfg = ai_config(config)
     if cfg["provider"] == "claude":
-        return ClaudeBackend(cfg["claude_model"])
+        return "claude", config.get("applier", {}).get("model") or cfg["claude_model"]
+    return "gemini", cfg.get("gemini_browser_model") or cfg["gemini_model"]
+
+
+def make_backend(config: dict, claude_model: str = ""):
+    """The configured backend. claude_model overrides ai.claude_model (e.g. a cheaper model for sync)."""
+    cfg = ai_config(config)
+    if cfg["provider"] == "claude":
+        return ClaudeBackend(claude_model or cfg["claude_model"])
     return GeminiBackend([cfg["gemini_model"], *cfg["gemini_fallback_models"]],
                          seconds_between_calls=float(cfg["seconds_between_calls"]))
 
@@ -87,7 +100,7 @@ class ClaudeBackend:
             system=[
                 {"type": "text", "text": system},
                 # The master resume is identical on every call, so cache it.
-                {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}},
+                *([{"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}] if context else []),
             ],
             messages=[{"role": "user", "content": prompt}],
             output_format=schema,
@@ -127,7 +140,7 @@ class GeminiBackend:
         from google.genai import types
 
         config = types.GenerateContentConfig(
-            system_instruction=[system, context],
+            system_instruction=[system, context] if context else [system],
             response_mime_type="application/json",
             response_schema=schema,
         )

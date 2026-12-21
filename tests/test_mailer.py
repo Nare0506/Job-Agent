@@ -50,7 +50,7 @@ def test_emails_tailored_resumes_with_pdfs(mailbox, tmp_path):
     sent = mailbox[0]
     assert (sent["host"], sent["port"], sent["login"]) == ("smtp.gmail.com", 465, ("jane@gmail.com", "app-password"))
     msg = sent["msg"]
-    assert msg["To"] == "jane@gmail.com" and msg["Subject"] == "Job Hunter: 2 tailored resumes"
+    assert msg["To"] == "jane@gmail.com" and msg["Subject"] == "Job Hunter: 2 resumes for you to apply with"
     body = msg.get_body(("plain",)).get_content()
     assert "Hi Jane," in body and "DevOps Engineer at Acme Corp" in body and "8/10" in body
     assert "https://www.linkedin.com/jobs/view/123" in body
@@ -77,3 +77,12 @@ def test_without_mailbox_settings_nothing_is_sent(mailbox, monkeypatch, tmp_path
 def test_email_to_overrides_the_recipient(mailbox, monkeypatch):
     monkeypatch.setenv("EMAIL_TO", "other@example.com")
     assert mailer.smtp_settings()["to"] == "other@example.com"
+
+
+def test_apply_mode_summary(mailbox, tmp_path):
+    items = [{**tailored(tmp_path), "status": "SUBMITTED"}, {**tailored(tmp_path, "Beta"), "status": "LOGIN_REQUIRED"}]
+    assert mailer.email_results(items, {"New Jobs": 4}, "ok") is True
+    msg = mailbox[0]["msg"]
+    assert msg["Subject"] == "Job Hunter: 1 submitted, 1 resume for you to apply with"
+    body = msg.get_body(("plain",)).get_content()
+    assert "   Submitted\n" in body and "Needs you: the site wants you to log in" in body

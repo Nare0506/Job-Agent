@@ -7,8 +7,8 @@ the browser agent calls answer_question(). This module:
 
 1. Reuses an earlier answer to the same question (saved_answers.json), so every application
    answers the same way.
-2. Otherwise asks Claude, with your candidate profile, your master resume and the job, to pick
-   the answer. Claude must stay truthful: facts come only from the profile and resume, and
+2. Otherwise asks the AI (Gemini or Claude, see llm.py), with your candidate profile, your master resume and the job, to pick
+   the answer. It must stay truthful: facts come only from the profile and resume, and
    legal answers (work authorization, sponsorship, criminal record, relatives at the company,
    non-competes...) come only from the profile. When the resume doesn't show a skill, the
    answer is the honest one ("No", "0 years", or "familiar, not used professionally").
@@ -33,9 +33,9 @@ from datetime import datetime, timedelta, timezone
 from email.header import decode_header, make_header
 from pathlib import Path
 
-import anthropic
 from pydantic import BaseModel, Field
 
+from llm import ClaudeBackend
 from scraper import Job
 
 logger = logging.getLogger(__name__)
@@ -116,12 +116,13 @@ application can be submitted without them. Rules:
 class AnswerDesk:
     """Answers questions for one application. One instance per job."""
 
-    def __init__(self, job: Job, profile: dict, master_resume: str, model: str):
+    def __init__(self, job: Job, profile: dict, master_resume: str, model: str, backend=None):
+        # backend: an llm.GeminiBackend or llm.ClaudeBackend; without one, Claude with `model`.
         self.job = job
         self.profile = profile
         self.master_resume = master_resume
         self.model = model
-        self.client = anthropic.Anthropic()
+        self.backend = backend or ClaudeBackend(model)
 
     def answer(self, question: str, options: str = "", field_type: str = "") -> str:
         key = _norm_q(question)
@@ -131,7 +132,7 @@ class AnswerDesk:
             log_answer(self.job, question, ans, "saved_answers.json", "high")
             return ans
         try:
-            d = self._ask_claude(question, options, field_type)
+            d = self._decide(question, options, field_type)
         except Exception as exc:
             logger.warning("Could not decide an answer: %s", exc)
             log_answer(self.job, question, "", "error", "", str(exc))
@@ -140,10 +141,10 @@ class AnswerDesk:
         reusable = d.reusable and not _JOB_SPECIFIC.search(question) and d.confidence != "low"
         if reusable:
             _save(question, d.answer)
-        log_answer(self.job, question, d.answer, "claude", d.confidence, d.reason)
+        log_answer(self.job, question, d.answer, getattr(self.backend, "name", "AI").lower(), d.confidence, d.reason)
         return f"{d.answer}\n(confidence: {d.confidence}; {d.reason})"
 
-    def _ask_claude(self, question: str, options: str, field_type: str) -> Decision:
+    def _decide(self, question: str, options: str, field_type: str) -> Decision:
         job = self.job
         prompt = (
             f"<job>\nTitle: {job.title}\nCompany: {job.company}\nLocation: {job.location}\n"
@@ -153,21 +154,12 @@ class AnswerDesk:
             + (f"<options>{options}</options>\n" if options else "")
             + "Answer it for the candidate."
         )
-        resp = self.client.messages.parse(
-            model=self.model,
-            max_tokens=3000,
-            system=[
-                {"type": "text", "text": SYSTEM},
-                {"type": "text", "cache_control": {"type": "ephemeral"},
-                 "text": f"<candidate_profile>\n{json.dumps(self.profile, indent=2)}\n</candidate_profile>\n"
-                         f"<master_resume>\n{self.master_resume}\n</master_resume>"},
-            ],
-            messages=[{"role": "user", "content": prompt}],
-            output_format=Decision,
+        return self.backend.parse(
+            system=SYSTEM,
+            context=f"<candidate_profile>\n{json.dumps(self.profile, indent=2)}\n</candidate_profile>\n"
+                    f"<master_resume>\n{self.master_resume}\n</master_resume>",
+            prompt=prompt, schema=Decision, effort="low", max_tokens=3000,
         )
-        if resp.parsed_output is None:
-            raise RuntimeError(f"no answer (stop_reason={resp.stop_reason})")
-        return resp.parsed_output
 
 
 # --------------------------------------------------------------------------------------

@@ -47,7 +47,7 @@
     ],
     "catch_up_hours": 4,
     "max_applications_per_run": 10,
-    "mode": "tailor_only"
+    "mode": "apply"
   },
   "output": {
     "resume_file_name": "",

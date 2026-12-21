@@ -4,14 +4,19 @@
 #
 #   git clone https://github.com/nare0506/job-agent.git && cd job-agent && bash deploy/setup_server.sh
 #
-# What it does (safe to run again, e.g. after a git pull):
-#   1. Installs Python 3.11+ and adds swap memory on 1 GB machines.
-#   2. Makes .venv and installs requirements-server.txt (no browser: this server tailors resumes,
-#      it doesn't fill in applications).
+# What it does (safe to run again, e.g. after a git pull). config.json "schedule"."mode" decides
+# how much it installs:
+#   "apply"        everything: tailoring, applying with the browser agent, portal sync. Needs the
+#                  Ampere A1 server (6 GB+ memory). Chromium runs on a virtual screen (Xvfb) that
+#                  you can watch and use from your Mac over VNC, e.g. to log in to job sites.
+#   "tailor_only"  find jobs, tailor resumes and email them; no browser (fits the 1 GB AMD server).
+#
+#   1. Installs Python 3.11+ (and for "apply": Chromium, Xvfb, x11vnc); swap on small machines.
+#   2. Makes .venv and installs requirements.txt ("apply") or requirements-server.txt.
 #   3. Creates .env and asks for your Gemini key and (optional) Gmail app password.
-#   4. Installs a systemd timer that runs `scheduler.py tick` every 15 minutes, which starts
-#      `main.py --tailor-only --email` at the times in config.json "schedule" (04:00 and 10:00
-#      US Eastern). Missed runs (server restarted) catch up, and a run never happens twice.
+#   4. Installs a systemd timer that runs `scheduler.py tick` every 15 minutes, which starts the
+#      run at the times in config.json "schedule" (04:00 and 10:00 US Eastern). Missed runs
+#      (server restarted) catch up, and a run never happens twice.
 #   5. Installs the dashboard as a service on 127.0.0.1:8765 (open it through an SSH tunnel).
 set -euo pipefail
 
@@ -25,9 +30,28 @@ if [ "$(id -u)" -eq 0 ]; then
   exit 1
 fi
 
+MODE=$(python3 -c 'import json; print(json.load(open("config.json")).get("schedule", {}).get("mode", "apply"))' 2>/dev/null || echo apply)
+[ "$MODE" = "tailor_only" ] || [ "$MODE" = "tailor-only" ] && MODE=tailor_only || MODE=apply
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+echo "Mode (config.json schedule.mode): $MODE"
+if [ "$MODE" = "apply" ] && [ "$MEM_MB" -lt 3000 ]; then
+  cat >&2 <<WARN
+
+This server has ${MEM_MB} MB of memory. Applying with the browser needs about 2 GB or more, so use
+the free Ampere A1 server (VM.Standard.A1.Flex, 1 OCPU, 6 GB) for "mode": "apply".
+On this server, set "mode": "tailor_only" under "schedule" in config.json (nano config.json),
+then run this script again.
+WARN
+  exit 1
+fi
+
 say "Installing system packages"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git python3 python3-venv python3-pip tzdata ca-certificates >/dev/null
+if [ "$MODE" = "apply" ]; then
+  # A virtual screen for the browser, VNC to see it from your Mac, and fonts so pages render.
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb x11vnc fonts-liberation fonts-noto-color-emoji >/dev/null
+fi
 
 PY=python3
 if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
@@ -37,7 +61,6 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)';
 fi
 
 # The free AMD VM has 1 GB of memory. Swap keeps pip and pandas from running out of it.
-MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 if [ "$MEM_MB" -lt 3000 ] && ! swapon --show | grep -q .; then
   say "Adding 2 GB of swap (this machine has ${MEM_MB} MB of memory)"
   sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
@@ -50,7 +73,14 @@ fi
 say "Installing Python packages into .venv (takes a few minutes the first time)"
 [ -x .venv/bin/python ] || "$PY" -m venv .venv
 .venv/bin/pip install -q --upgrade pip
-.venv/bin/pip install -q -r requirements-server.txt
+if [ "$MODE" = "apply" ]; then
+  .venv/bin/pip install -q -r requirements.txt
+  say "Installing Chromium for the browser agent"
+  sudo "$APP_DIR/.venv/bin/python" -m playwright install-deps chromium >/dev/null
+  .venv/bin/python -m playwright install chromium >/dev/null
+else
+  .venv/bin/pip install -q -r requirements-server.txt
+fi
 
 say "Settings in .env"
 [ -f .env ] || cp .env.example .env
@@ -92,18 +122,61 @@ if [ -t 0 ]; then
   fi
 fi
 
+DISPLAY_ENV=""
+AFTER_DISPLAY=""
+if [ "$MODE" = "apply" ]; then
+  say "Virtual screen for the browser (Xvfb :99) and VNC on 127.0.0.1:5900"
+  mkdir -p "$HOME/.vnc"
+  if [ ! -f "$HOME/.vnc/passwd" ]; then
+    VNC_PW=$(.venv/bin/python -c 'import secrets, string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8)))')
+    x11vnc -storepasswd "$VNC_PW" "$HOME/.vnc/passwd" >/dev/null 2>&1
+    echo "$VNC_PW" > "$HOME/.vnc/password.txt"
+    chmod 600 "$HOME/.vnc/passwd" "$HOME/.vnc/password.txt"
+  fi
+  sudo tee /etc/systemd/system/job-agent-display.service >/dev/null <<UNIT
+[Unit]
+Description=Job Hunter virtual screen (Xvfb :99) for the browser
+
+[Service]
+User=${RUN_USER}
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1440x900x24 -nolisten tcp
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo tee /etc/systemd/system/job-agent-vnc.service >/dev/null <<UNIT
+[Unit]
+Description=Job Hunter screen over VNC (127.0.0.1:5900 only; reach it through an SSH tunnel)
+After=job-agent-display.service
+Requires=job-agent-display.service
+
+[Service]
+User=${RUN_USER}
+ExecStart=/usr/bin/x11vnc -display :99 -localhost -rfbport 5900 -rfbauth ${HOME}/.vnc/passwd -forever -shared -quiet
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  DISPLAY_ENV="Environment=DISPLAY=:99"
+  AFTER_DISPLAY="job-agent-display.service"
+fi
+
 say "Installing the schedule (systemd timer, every 15 minutes)"
 sudo tee /etc/systemd/system/job-agent.service >/dev/null <<UNIT
 [Unit]
 Description=Job Hunter scheduled run check
-After=network-online.target
-Wants=network-online.target
+After=network-online.target ${AFTER_DISPLAY}
+Wants=network-online.target ${AFTER_DISPLAY}
 
 [Service]
 Type=oneshot
 User=${RUN_USER}
 WorkingDirectory=${APP_DIR}
 Environment=PYTHONUNBUFFERED=1
+${DISPLAY_ENV}
 ExecStart=${APP_DIR}/.venv/bin/python ${APP_DIR}/scheduler.py tick
 UNIT
 sudo tee /etc/systemd/system/job-agent.timer >/dev/null <<UNIT
@@ -120,12 +193,14 @@ UNIT
 sudo tee /etc/systemd/system/job-agent-dashboard.service >/dev/null <<UNIT
 [Unit]
 Description=Job Hunter dashboard (127.0.0.1:8765, open it through an SSH tunnel)
-After=network-online.target
+After=network-online.target ${AFTER_DISPLAY}
+Wants=${AFTER_DISPLAY}
 
 [Service]
 User=${RUN_USER}
 WorkingDirectory=${APP_DIR}
 Environment=PYTHONUNBUFFERED=1
+${DISPLAY_ENV}
 ExecStart=${APP_DIR}/.venv/bin/python ${APP_DIR}/dashboard.py --no-browser
 Restart=on-failure
 
@@ -133,6 +208,9 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
+if [ "$MODE" = "apply" ]; then
+  sudo systemctl enable --now job-agent-display.service job-agent-vnc.service >/dev/null 2>&1
+fi
 sudo systemctl enable --now job-agent.timer >/dev/null
 sudo systemctl enable job-agent-dashboard.service >/dev/null 2>&1
 sudo systemctl restart job-agent-dashboard.service
@@ -147,10 +225,13 @@ done
 import json
 s = json.load(open("config.json")).get("schedule", {})
 print(f"Schedule: {', '.join(s.get('times', []))} {s.get('timezone', '')}, mode: {s.get('mode', 'apply')}")
-if s.get("mode") != "tailor_only":
-    print('WARNING: set "mode": "tailor_only" under "schedule" in config.json. This server has no browser to apply with.')
 PYEOF
 
+if [ "$MODE" = "apply" ]; then
+  TRY_CMD="DISPLAY=:99 .venv/bin/python main.py --auto --max-apps 1 --email"
+else
+  TRY_CMD=".venv/bin/python main.py --tailor-only --email"
+fi
 IP=$(curl -s --max-time 5 https://ifconfig.me 2>/dev/null || echo "<server-ip>")
 cat <<DONE
 
@@ -158,9 +239,17 @@ Done. The schedule is on; it survives restarts.
 $( [ "$missing" -eq 1 ] && printf '%s\n' "Before the first run, copy your files from your Mac (run this ON THE MAC, in the job-agent folder):" \
    "   scp -i <your-key-file> master_resume.txt candidate_profile.json ${RUN_USER}@${IP}:${APP_DIR}/" )
 
-Try a run now:        cd ${APP_DIR} && .venv/bin/python main.py --tailor-only --email
+Try a run now:        cd ${APP_DIR} && ${TRY_CMD}
 Next runs, history:   .venv/bin/python scheduler.py status
 Logs of each run:     ls ${APP_DIR}/logs/
-Dashboard: on your Mac run   ssh -i <your-key-file> -L 8765:127.0.0.1:8765 ${RUN_USER}@${IP}
+Dashboard: on your Mac run   ssh -i <your-key-file> -L 8765:127.0.0.1:8765 -L 5901:127.0.0.1:5900 ${RUN_USER}@${IP}
            then open http://127.0.0.1:8765
 DONE
+if [ "$MODE" = "apply" ]; then
+cat <<DONE
+Server screen (to log in to job sites, or watch an application): with that ssh window open,
+           on your Mac open Finder > Go > Connect to Server, enter vnc://127.0.0.1:5901
+           VNC password: $(cat "$HOME/.vnc/password.txt" 2>/dev/null || echo "see ~/.vnc/password.txt")
+           Then click "Log in to job sites" in the dashboard, or run: .venv/bin/python portals.py login
+DONE
+fi

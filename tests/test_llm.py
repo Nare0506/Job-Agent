@@ -178,3 +178,22 @@ def test_tailor_scores_with_gemini(gemini, master_resume, job):
 
 def test_fatal_ai_error_stops_the_pipeline():
     assert main.fatal_api_reason(FatalAIError("quota used up")) == "quota used up"
+
+
+def test_answers_and_portal_sync_use_the_given_backend(gemini, job, profile, master_resume, sandbox):
+    from answers import AnswerDesk, Decision
+    from portals import PageReading, Reader
+
+    gemini.queue = [FakeResponse(parsed=Decision(answer="Yes", confidence="high", reason="On resume", reusable=False)),
+                    FakeResponse(parsed=PageReading(page_state="no_applications", applications=[], note="empty"))]
+    b = backend()
+    assert AnswerDesk(job, profile, master_resume, "unused", backend=b).answer("Do you know AWS?").startswith("Yes")
+    assert "candidate_profile" in gemini.calls[0]["config"].system_instruction[1]
+    assert Reader("unused", backend=b).read("Dice", "https://dice.com", "text", []).page_state == "no_applications"
+    assert len(gemini.calls[1]["config"].system_instruction) == 1
+
+
+def test_browser_model():
+    assert llm.browser_model({}) == ("gemini", "gemini-3.8-flash")
+    assert llm.browser_model({"ai": {"gemini_browser_model": "g"}}) == ("gemini", "g")
+    assert llm.browser_model({"ai": {"provider": "claude"}, "applier": {"model": "claude-y"}}) == ("claude", "claude-y")

@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from browser_use import Agent, Browser, ChatAnthropic, Tools
+from browser_use import Agent, Browser, ChatAnthropic, ChatGoogle, Tools
 from pydantic import BaseModel
 
 from answers import AnswerDesk, email_configured, fetch_verification_code
@@ -205,6 +205,9 @@ async def apply_to_job(
     master_resume: str = "",
     answer_model: str = "",
     auto: bool = False,
+    provider: str = "claude",
+    answer_backend=None,
+    headless: bool = False,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
@@ -212,7 +215,7 @@ async def apply_to_job(
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     """
     state = {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
-    desk = AnswerDesk(job, profile, master_resume, answer_model or model)
+    desk = AnswerDesk(job, profile, master_resume, answer_model or model, backend=answer_backend)
 
     # A local, VISIBLE browser window (not a cloud browser), so you can watch and intervene.
     # It uses the saved profile from `python portals.py login`, so you're already logged in
@@ -224,7 +227,7 @@ async def apply_to_job(
     try:
         browser = Browser(
             "chromium",
-            headless=False,
+            headless=headless,
             user_data_dir=str(profile_dir()),
             executable_path=browser_executable(),
         )
@@ -241,7 +244,7 @@ async def apply_to_job(
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
-        llm=ChatAnthropic(model),
+        llm=ChatGoogle(model) if provider == "gemini" else ChatAnthropic(model),
         browser=browser,
         tools=_build_tools(state, desk, auto),
         output_model_schema=ApplicationOutcome,

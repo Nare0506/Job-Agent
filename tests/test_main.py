@@ -110,6 +110,16 @@ def test_tailor_only_keeps_the_resumes_for_the_email(pipeline, sandbox):
     assert row["Mode"] == "tailor only" and row["Tailored"] == 1
 
 
+def test_free_quota_running_out_mid_application_stops_and_keeps_the_job(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    pipeline.results = {"Alpha": ("ERROR", "Agent crashed: 429 RESOURCE_EXHAUSTED quota exceeded")}
+    with pytest.raises(main.FatalAPIError, match="free tier"):
+        pipeline.run(auto=True)
+    assert pipeline.applied == [("Alpha", True)]  # Beta was never tried
+    assert [i["job_obj"].company for i in main.load_pending()] == ["Alpha"]
+    assert log_rows(sandbox) == []
+
+
 def test_applying_without_browser_use_stops_before_scoring(pipeline, sandbox, monkeypatch):
     monkeypatch.setattr(main, "apply_to_job", None)
     FakeTailor.fail_scoring = AssertionError("must not score")

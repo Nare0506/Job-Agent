@@ -15,7 +15,7 @@ login   Opens a normal browser window (no automation attached) on the saved prof
         just leaves its usual "stay signed in" cookies in the profile.
 
 sync    Opens the same profile and, for each site, visits your applied-jobs page, scrolls,
-        and reads the page text. Claude turns that text into rows (company, title, location,
+        and reads the page text. the AI (Gemini or Claude) turns that text into rows (company, title, location,
         date applied, status, link), which are saved to portal_applications.csv (git-ignored).
 
 Read-only by design
@@ -53,6 +53,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from browser_profile import BASE_DIR, browser_executable, close_profile_browser, profile_dir, profile_in_use
+from llm import ClaudeBackend, FatalAIError, make_backend
 
 logger = logging.getLogger("portals")
 
@@ -61,7 +62,6 @@ STATE_PATH = BASE_DIR / "portal_sync_state.json"
 FIELDS = ["Portal", "Company", "Title", "Location", "Date Applied", "Status", "URL", "First Seen", "Last Synced"]
 
 LOGIN_MARKER = "LOG IN TO YOUR JOB SITES"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 # Each site: where to log in, and the steps that reach its applied-jobs list.
 #   {"goto": url}            open a page
@@ -197,7 +197,7 @@ def save_state(portal: str, result: str, count: int, note: str) -> None:
 
 
 # --------------------------------------------------------------------------------------
-# Reading a page with Claude
+# Reading a page with the AI
 # --------------------------------------------------------------------------------------
 class PortalApplication(BaseModel):
     company: str
@@ -227,12 +227,10 @@ SYSTEM_PROMPT = (
 
 
 class Reader:
-    def __init__(self, model: str):
-        import anthropic
-
-        self.anthropic = anthropic
-        self.client = anthropic.Anthropic()
+    def __init__(self, model: str, backend=None):
+        # backend: an llm.GeminiBackend or llm.ClaudeBackend; without one, Claude with `model`.
         self.model = model
+        self.backend = backend or ClaudeBackend(model)
 
     def read(self, portal_name: str, url: str, text: str, links: list[tuple[str, str]]) -> PageReading:
         link_lines = "\n".join(f"{t} -> {h}" for t, h in links)
@@ -240,20 +238,8 @@ class Reader:
             f"Site: {portal_name}\nToday: {date.today().isoformat()}\nPage address: {url}\n\n"
             f"<page_text>\n{text}\n</page_text>\n\n<links>\n{link_lines}\n</links>"
         )
-        response = self.client.beta.messages.parse(
-            model=self.model,
-            max_tokens=16000,
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-            output_format=PageReading,
-        )
-        if response.stop_reason == "refusal":
-            raise RuntimeError("Claude declined to read this page")
-        if response.parsed_output is None:
-            raise RuntimeError(f"No valid structured output (stop_reason={response.stop_reason})")
-        reading: PageReading = response.parsed_output
+        reading: PageReading = self.backend.parse(system=SYSTEM_PROMPT, context="", prompt=prompt, schema=PageReading,
+                                                  effort="low", max_tokens=16000)
 
         # Guard against invented rows: the title (and company, when given) must be in the page text,
         # and the link must be one that was actually on the page.
@@ -276,6 +262,8 @@ def fatal_api_reason(exc: Exception) -> str | None:
     import anthropic
 
     text = str(exc)
+    if isinstance(exc, FatalAIError):
+        return text
     if isinstance(exc, anthropic.BadRequestError) and "credit balance" in text.lower():
         return "Your Anthropic API credit balance is too low. Add credits under Plans & Billing in the Claude Console."
     if isinstance(exc, anthropic.AuthenticationError):
@@ -394,7 +382,15 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
 
     from playwright.sync_api import sync_playwright
 
-    reader = Reader(settings["model"])
+    try:
+        full_config = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        full_config = {}
+    try:
+        reader = Reader(settings["model"], backend=make_backend(full_config, claude_model=settings["model"]))
+    except FatalAIError as exc:
+        print(f"STOPPED: {exc}")
+        return 2
     pages = max_pages or settings["max_pages"]
     print(f"Syncing {', '.join(settings['sites'][p]['name'] for p in portals)} (read-only, up to {pages} page(s) each)", flush=True)
     total_new = 0
