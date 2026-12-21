@@ -10,6 +10,8 @@ your approval before Submit**, or let it run by itself every day at 4:00 and 10:
 **Run it for free, always on:** [deploy/ORACLE_CLOUD.md](deploy/ORACLE_CLOUD.md) puts the whole
 agent (tailoring, applying, dashboard, portal sync) on a free Oracle Cloud server that runs at
 4:00 and 10:00 AM Eastern and emails you what it did, with no Mac and no paid API needed.
+Or use Google Cloud's free e2-micro server: [deploy/GOOGLE_CLOUD.md](deploy/GOOGLE_CLOUD.md)
+(the server is free; its public IP costs about $3.65 a month after the 90-day trial).
 
 ## Folder structure
 
@@ -20,7 +22,7 @@ job-agent/
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
-├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md: run it on a free cloud server
+├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md / GOOGLE_CLOUD.md: run it on a cloud server
 ├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)

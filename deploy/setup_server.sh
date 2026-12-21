@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # setup_server.sh - Run Job Hunter around the clock on a small Linux server (made for an
-# Oracle Cloud Always Free Ubuntu VM, works on any Ubuntu/Debian server).
+# Oracle Cloud Always Free or Google Cloud free tier Ubuntu VM; works on any Ubuntu/Debian server).
 #
 #   git clone https://github.com/nare0506/job-agent.git && cd job-agent && bash deploy/setup_server.sh
 #
 # What it does (safe to run again, e.g. after a git pull). config.json "schedule"."mode" decides
 # how much it installs:
-#   "apply"        everything: tailoring, applying with the browser agent, portal sync. Needs the
-#                  Ampere A1 server (6 GB+ memory). Chromium runs on a virtual screen (Xvfb) that
-#                  you can watch and use from your Mac over VNC, e.g. to log in to job sites.
+#   "apply"        everything: tailoring, applying with the browser agent, portal sync. Best with
+#                  3 GB+ memory; on 1 GB servers it adds 4 GB of swap and runs slowly. Chromium
+#                  runs on a virtual screen (Xvfb) that you can watch and use from your Mac over
+#                  VNC, e.g. to log in to job sites.
 #   "tailor_only"  find jobs, tailor resumes and email them; no browser (fits the 1 GB AMD server).
 #
 #   1. Installs Python 3.11+ (and for "apply": Chromium, Xvfb, x11vnc); swap on small machines.
@@ -34,15 +35,17 @@ MODE=$(python3 -c 'import json; print(json.load(open("config.json")).get("schedu
 [ "$MODE" = "tailor_only" ] || [ "$MODE" = "tailor-only" ] && MODE=tailor_only || MODE=apply
 MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 echo "Mode (config.json schedule.mode): $MODE"
+SWAP_GB=2
 if [ "$MODE" = "apply" ] && [ "$MEM_MB" -lt 3000 ]; then
+  # A 1 GB server (Google Cloud e2-micro, Oracle E2.1.Micro): the browser fits only with plenty of
+  # swap, and applications run slowly. The schedule still works; each run just takes longer.
+  SWAP_GB=4
   cat >&2 <<WARN
 
-This server has ${MEM_MB} MB of memory. Applying with the browser needs about 2 GB or more, so use
-the free Ampere A1 server (VM.Standard.A1.Flex, 1 OCPU, 6 GB) for "mode": "apply".
-On this server, set "mode": "tailor_only" under "schedule" in config.json (nano config.json),
-then run this script again.
+Note: this server has ${MEM_MB} MB of memory. The browser will run, using ${SWAP_GB} GB of swap,
+but applications will be slow (several minutes each). If runs fail with out-of-memory errors,
+lower "max_applications_per_run" in config.json, or set "mode": "tailor_only".
 WARN
-  exit 1
 fi
 
 say "Installing system packages"
@@ -60,10 +63,10 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)';
   PY=python3.11
 fi
 
-# The free AMD VM has 1 GB of memory. Swap keeps pip and pandas from running out of it.
+# Free 1 GB servers: swap keeps pip, pandas and the browser from running out of memory.
 if [ "$MEM_MB" -lt 3000 ] && ! swapon --show | grep -q .; then
-  say "Adding 2 GB of swap (this machine has ${MEM_MB} MB of memory)"
-  sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+  say "Adding ${SWAP_GB} GB of swap (this machine has ${MEM_MB} MB of memory)"
+  sudo fallocate -l "${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=$((SWAP_GB * 1024)) status=none
   sudo chmod 600 /swapfile
   sudo mkswap /swapfile >/dev/null
   sudo swapon /swapfile
@@ -139,7 +142,7 @@ Description=Job Hunter virtual screen (Xvfb :99) for the browser
 
 [Service]
 User=${RUN_USER}
-ExecStart=/usr/bin/Xvfb :99 -screen 0 1440x900x24 -nolisten tcp
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1280x800x24 -nolisten tcp
 Restart=always
 
 [Install]
