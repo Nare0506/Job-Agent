@@ -139,6 +139,21 @@ def test_cover_letter_that_cannot_be_added_does_not_stop_the_application(walk):
     assert result[0] == "SUBMITTED" and "without a cover letter" in result[1] and state["sent"] == 1
 
 
+def test_page_that_is_stuck_does_not_hold_up_the_run(walk, monkeypatch):
+    monkeypatch.setattr(dice_form, "READ_SECONDS", 1)
+    stuck = "<h1>Step</h1><button onclick='setTimeout(() => { while (Date.now() < start + 6000); }, 50); start = Date.now()'>Next</button>"
+    result, _ = walk(site(RESUME, stuck, "", DONE).replace("<main>", "<script>let start = 0</script><main>"))
+    assert result is None
+
+
+def test_slow_resume_step_is_waited_for(walk):
+    late = FILE_STEP.format("Resume", "resume", "<span id=s></span>", 3).replace("<input type=file", "<input hidden type=text")
+    html = site(PREFILLED, late, FILE_STEP.format("Cover Letter", "cover", BUTTON, 3), AFTER, DONE).replace("setTimeout(() => go(0), 300);", """setTimeout(() => go(0), 300);
+const step = go; go = n => { step(n); if (n === 1) setTimeout(() => { const f = document.getElementById('f'); f.type = 'file'; }, 700); };""")
+    result, state = walk(html)
+    assert result[0] == "SUBMITTED" and state["sent"] == 1
+
+
 def test_old_resume_on_the_review_page_is_never_sent(walk):
     steps = (PREFILLED, FILE_STEP.format("Resume", "resume", BUTTON, 3), "", PREFILLED, DONE)
     result, state = walk(site(*steps))

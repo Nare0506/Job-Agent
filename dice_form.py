@@ -13,9 +13,11 @@ browser agent takes over. Once Submit was clicked it never hands over, so nothin
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -43,8 +45,9 @@ FILE_NAME = re.compile(r"\.(?:pdf|docx?|rtf)\b", re.I)
 UPLOAD_COVER = re.compile(r"(?:upload|add|attach|replace).{0,12}cover letter", re.I)
 
 MAX_PAGES = 14
-WAIT_MS = 20_000
-CONFIRM_SECONDS = 45
+WAIT_MS = 60_000        # the free server is slow, so waits are long
+READ_SECONDS = 90
+CONFIRM_SECONDS = 90
 
 # Every question on the page with its label. Each field gets a data-ja number so it can be found again.
 _FIELDS_JS = r"""() => {
@@ -96,8 +99,13 @@ def _plain(answer: str) -> str:
     return "\n".join(lines).strip()
 
 
+async def _read(page, script: str):
+    """page.evaluate has no time limit of its own, and a page that is stuck would hold up the whole run."""
+    return await asyncio.wait_for(page.evaluate(script), READ_SECONDS)
+
+
 async def _text(page) -> str:
-    return re.sub(r"\s+", " ", await page.evaluate("() => (document.querySelector('main') || document.body).innerText || ''"))
+    return re.sub(r"\s+", " ", await _read(page, "() => (document.querySelector('main') || document.body).innerText || ''"))
 
 
 async def _button(page, pattern: re.Pattern):
@@ -114,7 +122,7 @@ async def _upload(page, pattern: re.Pattern, pdf: Path) -> bool:
     if button is None:
         return False
     try:
-        async with page.expect_file_chooser(timeout=5000) as chooser:
+        async with page.expect_file_chooser(timeout=min(WAIT_MS, 15_000)) as chooser:
             await button.click()
         await (await chooser.value).set_files(str(pdf))
         return True
@@ -165,9 +173,21 @@ async def _add_cover(page, pdf: Path, same_page: bool) -> bool:
     return done
 
 
+async def _wait_for(page, ms: int, *patterns: re.Pattern):
+    """The first of these buttons to show up, or None."""
+    for _ in range(max(1, ms // 500)):
+        for pattern in patterns:
+            if (button := await _button(page, pattern)):
+                return button
+        if REPLACE in patterns and await page.locator("input[type=file]").count():
+            return None
+        await page.wait_for_timeout(500)
+    return None
+
+
 async def _open_step(page, pattern: re.Pattern) -> bool:
     """From the review page, go back to one step. False if there is no button for it."""
-    button = await _button(page, pattern)
+    button = await _wait_for(page, WAIT_MS // 4, pattern)
     if button is None:
         return False
     before = await _text(page)
@@ -212,8 +232,8 @@ async def _fill(page, field: dict, answer: Callable[[str, str, str], str]) -> No
 async def _snapshot(page) -> str:
     """The page's headings, labels and buttons, never what is filled in."""
     fields = [{k: f[k] for k in ("kind", "label", "required")} | {"options": [o for o, _ in f["options"]][:12]}
-              for f in await page.evaluate(_FIELDS_JS)]
-    parts = await page.evaluate("""() => { const r = document.querySelector('main') || document.body;
+              for f in await _read(page, _FIELDS_JS)]
+    parts = await _read(page, """() => { const r = document.querySelector('main') || document.body;
         const t = s => [...r.querySelectorAll(s)].map(e => ((e.innerText || '').trim() || e.getAttribute('aria-label') || e.title
             || '<' + e.tagName.toLowerCase() + ' ' + (e.id || e.dataset.testid || e.className || 'no name') + '>').slice(0, 80));
         return {headings: t('h1,h2,h3,h4,legend'), buttons: t('button,a,[role=button],[role=menuitem]').slice(0, 40),
@@ -237,8 +257,9 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
     """Fill in and submit one form. Returns (status, notes), or None when the browser agent should do it."""
     clicked = False
     passed: list[str] = []   # pages without a place for the resume
+    page.set_default_timeout(WAIT_MS)
     try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        await page.goto(url, wait_until="domcontentloaded", timeout=120_000)
         resume_added = resume_opened = cover_added = cover_opened = cover_failed = False
         for _ in range(MAX_PAGES):
             await _settle(page)
@@ -259,6 +280,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                     if await _button(page, SUBMIT) and not resume_opened:
                         resume_opened = True
                         if await _open_step(page, RESUME_STEP):
+                            await _wait_for(page, WAIT_MS // 2, REPLACE, FILE_MENU)
                             continue
             if resume_added and not cover_added and not cover_failed:
                 try:
@@ -266,7 +288,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 except Exception as exc:   # the cover letter is optional, so go on without it
                     cover_failed = True
                     await _describe(page, f"cover letter not added: {type(exc).__name__}")
-            for field in await page.evaluate(_FIELDS_JS):
+            for field in await _read(page, _FIELDS_JS):
                 await _fill(page, field, answer)
             submit = await _button(page, SUBMIT)
             if submit is None:
@@ -294,7 +316,8 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 return "NOT_SUBMITTED", "You did not approve it"
             clicked = True
             await submit.click()
-            for _ in range(CONFIRM_SECONDS):
+            end = time.monotonic() + CONFIRM_SECONDS
+            while time.monotonic() < end:
                 await page.wait_for_timeout(1000)
                 try:
                     if DONE.search(await _text(page)):
@@ -319,7 +342,7 @@ async def _settle(page) -> None:
         await page.wait_for_load_state("networkidle", timeout=10_000)
     except Exception:
         pass
-    for _ in range(20):
+    for _ in range(WAIT_MS // 500):
         if await _button(page, SUBMIT) or await _button(page, NEXT) or await _button(page, SAVE) or "/job-applications/" not in page.url:
             return
         text = await _text(page)
@@ -329,7 +352,8 @@ async def _settle(page) -> None:
 
 
 async def _changed(page, before: str) -> bool:
-    for _ in range(40):
+    end = time.monotonic() + WAIT_MS / 1000
+    while time.monotonic() < end:
         await page.wait_for_timeout(500)
         try:
             if await _text(page) != before:
