@@ -40,6 +40,7 @@ from browser_use import Agent, Browser, ChatAnthropic, Tools
 from pydantic import BaseModel
 
 from answers import AnswerDesk, email_configured, fetch_verification_code
+import dice_form
 from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
 from gemini_browser import PatientChatGoogle
 from scraper import Job
@@ -250,6 +251,7 @@ async def apply_to_job(
     fallback_models: list[str] | None = None,
     max_minutes: float = 50,
     monthly_budget: float = 0.0,
+    use_dice_form: bool = True,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
@@ -265,6 +267,21 @@ async def apply_to_job(
     busy = free_profile()
     if busy:
         return RETRY_BROWSER, busy
+    if use_dice_form and dice_form.form_url(job):
+        def approve(summary: str) -> bool:
+            if auto:
+                print(f"\n   Auto mode: submitting. {summary}", flush=True)
+                return True
+            return _prompt_terminal("READY TO SUBMIT - review the browser window now",
+                                    f"{summary}\n\nType 'y' to SUBMIT, or anything else to abort:").lower() in {"y", "yes"}
+        try:
+            done = await dice_form.apply_on_dice(job, resume_pdf, cover_letter_pdf, desk.answer, approve,
+                                                 profile_dir(), browser_executable(), headless)
+        except Exception as exc:   # the browser didn't open or close: the agent below reports that properly
+            logger.warning("Dice form: %s", str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__)
+            done = None
+        if done:
+            return done
     browser = None
     try:
         browser = Browser(

@@ -44,6 +44,13 @@ class FitScore(BaseModel):
     missing_qualifications: list[str]
 
 
+class ResumeCheck(BaseModel):
+    score: int = Field(description="How well the tailored resume matches the job, from 1 to 10")
+    show_better: list[str] = Field(description="Job requirements the MASTER resume supports but the tailored resume "
+                                               "doesn't show or shows too weakly, with the fact to use")
+    lacking: list[str] = Field(description="Job requirements the master resume doesn't support at all")
+
+
 class SkillGroup(BaseModel):
     category: str = Field(description="Skill category, e.g. 'Cloud Platforms'")
     items: list[str] = Field(description="Skills in this category, most relevant to the job first")
@@ -180,7 +187,7 @@ class Tailor:
             "7 means a credible, competitive applicant; reserve 9-10 for near-perfect matches. "
             "Being far overqualified is a poor fit too: if the job is clearly entry-level or junior (it asks "
             "for about 0-2 years, or its stated pay is at a junior level) and the candidate is well past that, "
-            "score it 5 or lower. Missing pay or years is not a sign of a junior job. "
+            "score it 4 or lower. Missing pay or years is not a sign of a junior job. "
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."
@@ -189,7 +196,42 @@ class Tailor:
         result.score = max(1, min(10, result.score))
         return result
 
-    def tailor(self, job: Job, candidate_name: str) -> TailoredApplication:
+    def check_resume(self, job: Job, app: TailoredApplication) -> ResumeCheck:
+        """Score the finished resume the way an employer's screening would."""
+        system = (
+            "You screen resumes for a recruiter. Rate how well <tailored_resume> matches the job from 1 to 10: do the "
+            "summary, skills and bullet points show the job's required skills and duties, in the job's own words, most "
+            "important first? 8 means it passes screening and gets a call. Be strict and don't round up. "
+            "<master_resume> holds everything that is true about the candidate; use it only to say what the "
+            "tailored resume could still show, and never suggest anything it doesn't support."
+        )
+        prompt = f"{_job_block(job)}<tailored_resume>\n{resume_text(app)}\n</tailored_resume>\nRate the tailored resume."
+        check = self._parse(system=system, prompt=prompt, schema=ResumeCheck, effort="low", max_tokens=4000,
+                            backend=self.scoring_backend)
+        check.score = max(1, min(10, check.score))
+        return check
+
+    def tailor_to_target(self, job: Job, candidate_name: str, target: int = 8,
+                         max_revisions: int = 2) -> tuple[TailoredApplication, ResumeCheck | None]:
+        """Tailor, check, and revise with true facts only until the resume reaches `target`. Returns the best version."""
+        best = self.tailor(job, candidate_name)
+        try:
+            check = self.check_resume(job, best)
+            for _ in range(max_revisions):
+                if check.score >= target or not check.show_better:   # nothing true left to add
+                    break
+                app = self.tailor(job, candidate_name, improve=check.show_better, previous=best)
+                again = self.check_resume(job, app)
+                if again.score <= check.score:
+                    break
+                best, check = app, again
+        except Exception as exc:   # the resume itself is fine: apply with it
+            logger.warning("Could not check the tailored resume: %s", exc)
+            return best, None
+        return best, check
+
+    def tailor(self, job: Job, candidate_name: str, improve: list[str] | None = None,
+               previous: TailoredApplication | None = None) -> TailoredApplication:
         system = (
             "You tailor resumes and write cover letters. ABSOLUTE RULE: never fabricate. Use only "
             "employers, job titles, dates, degrees, certifications, projects, metrics and skills that "
@@ -209,6 +251,10 @@ class Tailor:
         )
         prompt = (_job_block(job) + _roles_block(self.roles)
                   + f"\nTailor the resume and write the cover letter for {candidate_name}.")
+        if improve and previous:
+            prompt += (f"\n<previous_version>\n{resume_text(previous)}\n</previous_version>\n"
+                       "A recruiter said the previous version should show these better. Work them in where the master "
+                       "resume supports them, and ignore any that it doesn't:\n- " + "\n- ".join(improve))
         result = self._parse(
             system=system, prompt=prompt, schema=TailoredApplication, effort="medium", max_tokens=20000
         )
@@ -280,6 +326,20 @@ def _token_in_resume(token: str, master: str, master_words: set[str]) -> bool:
     words = [w for w in loose_token.split() if w not in _FILLER]
     loose_words = set(_norm_loose(master).split())
     return bool(words) and all(w in loose_words or w in master_words for w in words)
+
+
+def resume_text(app: TailoredApplication) -> str:
+    """The tailored resume as plain text, for the check."""
+    lines = ["SUMMARY", app.summary, "", "SKILLS", *(f"{g.category}: {', '.join(g.items)}" for g in app.skills), "", "EXPERIENCE"]
+    for role in app.experience:
+        lines.append(role.header)
+        for group in role.groups:
+            lines += [group.heading] if group.heading else []
+            lines += [f"- {b}" for b in group.bullets]
+    for title, items in (("PROJECTS", app.projects), ("EDUCATION", app.education), ("CERTIFICATIONS", app.certifications)):
+        if items:
+            lines += ["", title, *items]
+    return "\n".join(lines)
 
 
 def _job_block(job: Job) -> str:

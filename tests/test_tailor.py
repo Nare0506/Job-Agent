@@ -1,7 +1,7 @@
 import pytest
 
 import tailor
-from tailor import (BulletGroup, FitScore, RoleRewrite, SkillGroup, Tailor, TailoredApplication, _skill_tokens,
+from tailor import (BulletGroup, FitScore, ResumeCheck, RoleRewrite, SkillGroup, Tailor, TailoredApplication, _skill_tokens,
                     load_master_resume, parse_master_roles, render_cover_letter_pdf, render_resume_pdf,
                     resume_file_names, safe_filename)
 
@@ -184,3 +184,41 @@ def test_resume_file_names(profile):
     assert resume_file_names(profile) == ("Jane_Doe_Resume.pdf", "Jane_Doe_Cover_Letter.pdf")
     cfg = {"output": {"resume_file_name": "CV", "cover_letter_file_name": "Letter.PDF"}}
     assert resume_file_names(profile, cfg) == ("CV.pdf", "Letter.PDF")
+
+
+# ---- the tailored resume's own score ---------------------------------------------------
+class Replies:
+    """A backend that gives each schema its queued replies."""
+
+    def __init__(self, checks):
+        self.checks, self.prompts = list(checks), []
+
+    def parse(self, *, prompt, schema, **kw):
+        self.prompts.append(prompt)
+        if schema.__name__ == "ResumeCheck":
+            return self.checks.pop(0)
+        return app(summary=f"version {sum('Tailor the resume' in p for p in self.prompts)}")
+
+
+def check(score, show_better=("CI/CD with Jenkins",)):
+    return ResumeCheck(score=score, show_better=list(show_better), lacking=["Azure"])
+
+
+@pytest.mark.parametrize("checks,version,score,writes", [
+    ([check(8)], 1, 8, 1),                        # good at once
+    ([check(6), check(8)], 2, 8, 2),              # improved to the target
+    ([check(6), check(7), check(7)], 2, 7, 3),    # a revision that doesn't help is not used
+    ([check(5, ())], 1, 5, 1),                    # nothing true left to add: no point in revising
+])
+def test_resume_is_revised_until_it_reaches_the_target(master_resume, job, checks, version, score, writes):
+    backend = Replies(checks)
+    best, result = Tailor(master_resume, backend=backend).tailor_to_target(job, "Jane Doe", 8, 2)
+    assert (best.summary, result.score) == (f"version {version}", score)
+    assert sum("Tailor the resume" in p for p in backend.prompts) == writes
+    if writes > 1:
+        assert "CI/CD with Jenkins" in backend.prompts[2] and "ignore any that it doesn't" in backend.prompts[2]
+
+
+def test_failed_check_does_not_lose_the_resume(master_resume, job):
+    best, result = Tailor(master_resume, backend=Replies([])).tailor_to_target(job, "Jane Doe")
+    assert best.summary == "version 1" and result is None

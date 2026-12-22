@@ -61,6 +61,7 @@ BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output"
 LOG_PATH = BASE_DIR / "applications_log.csv"
 PENDING_PATH = BASE_DIR / "pending_applications.json"
+QUEUE_PATH = BASE_DIR / "job_queue.json"
 LOG_FIELDS = ["Date", "Company", "Title", "URL", "Match Score", "Status", "Notes", "Site", "Apply URL"]
 RUNS_PATH = BASE_DIR / "runs_log.csv"
 RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Skipped", "Low Score",
@@ -165,6 +166,36 @@ def forget_pending(job: Job) -> None:
     remaining = [i for i in items if i["job_obj"].key != job.key]
     if len(remaining) != len(items):
         save_pending(remaining)
+
+
+# --------------------------------------------------------------------------------------
+# Matching jobs that no run has applied to yet
+# --------------------------------------------------------------------------------------
+QUEUE_DAYS = 7   # older listings are usually closed
+
+
+def load_queue() -> list[dict]:
+    try:
+        items = json.loads(QUEUE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    oldest = (datetime.now() - timedelta(days=QUEUE_DAYS)).strftime("%Y-%m-%d %H:%M")
+    keep = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            item["job_obj"] = Job(**item.pop("job"))
+        except Exception:
+            continue
+        if item.get("added", "") >= oldest:
+            keep.append(item)
+    return keep
+
+
+def save_queue(items: list[dict]) -> None:
+    clean = [{"job": asdict(i["job_obj"]), **{k: v for k, v in i.items() if k != "job_obj"}} for i in items]
+    tmp = QUEUE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(clean, indent=1), encoding="utf-8")
+    tmp.replace(QUEUE_PATH)
 
 
 # --------------------------------------------------------------------------------------
@@ -313,6 +344,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         job, profile, resume_pdf, cover_pdf, cover_text,
         model=model, max_steps=config["applier"].get("max_steps", 90),
         monthly_budget=float(ai_config(config)["monthly_budget_usd"]),
+        use_dice_form=bool(config["applier"].get("use_dice_form", True)),
         max_minutes=float(config["applier"].get("max_minutes", 50)),
         master_resume=config["_master_resume"],
         answer_model=config["applier"].get("answer_model") or "claude-opus-5-5",
@@ -356,6 +388,71 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     return True
 
 
+class Scorer:
+    """Scores jobs one by one, logs the poor matches, and stops the run when the AI itself is failing."""
+
+    def __init__(self, tailor: Tailor, min_score: int):
+        self.tailor, self.min_score, self.failures = tailor, min_score, 0
+
+    def score(self, job: Job, label: str):
+        """The FitScore of a job worth applying to, or None (then it is logged)."""
+        ai_costs.current_job = f"{job.company} - {job.title}"
+        print(f"\n{label} {job.title} @ {job.company} ({job.location}) - from {sites.site_name(sites.site_key(job.url, job.site))}")
+        try:
+            fit = self.tailor.score_job(job)
+        except Exception as exc:
+            if reason := fatal_api_reason(exc):
+                raise FatalAPIError(reason) from exc  # not logged, so the job is retried next run
+            logger.warning("Scoring failed: %s", exc)
+            self.failures += 1
+            if self.failures >= MAX_SCORING_FAILURES:
+                raise FatalAPIError(f"The AI failed on {self.failures} jobs in a row. Last error: "
+                                    f"{type(exc).__name__}: {' '.join(str(exc).split())[:400]}") from exc
+            log_application(job, "", "ERROR", f"Scoring failed: {exc}")
+            return None
+        self.failures = 0
+        print(f"   Match score: {fit.score}/10 - {fit.reasoning}")
+        if fit.score < self.min_score:
+            log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
+            return None
+        return fit
+
+
+async def tailor_and_apply(job: Job, score: int, reasoning: str, tailor: Tailor, args: argparse.Namespace, config: dict,
+                           profile: dict) -> bool:
+    """Make the resume and cover letter, then (unless it's a dry run) apply. True if a browser session ran."""
+    ai_costs.current_job = f"{job.company} - {job.title}"
+    resume_name, cover_name = resume_file_names(profile, config)
+    target = int(config["tailoring"].get("target_resume_score", 8))
+    try:
+        tailored, check = tailor.tailor_to_target(job, profile["personal"]["full_name"], target,
+                                                  int(config["tailoring"].get("max_revisions", 2)))
+        # One folder per job; the files inside keep the same plain name for every job.
+        folder = OUTPUT_DIR / safe_filename(datetime.now().strftime("%Y-%m-%d"), job.company, job.title)
+        folder.mkdir(parents=True, exist_ok=True)
+        resume_pdf = render_resume_pdf(tailored, profile, folder / resume_name)
+        cover_pdf = render_cover_letter_pdf(tailored, job, profile, folder / cover_name)
+    except Exception as exc:
+        if reason := fatal_api_reason(exc):
+            raise FatalAPIError(reason) from exc
+        logger.warning("Tailoring failed: %s", exc)
+        log_application(job, score, "ERROR", f"Tailoring failed: {exc}")
+        return False
+    if check:
+        lacking = f" Not in your resume: {', '.join(check.lacking[:5])}." if check.score < target and check.lacking else ""
+        print(f"   Resume score: {check.score}/10 for this job.{lacking}")
+        reasoning = f"Tailored resume {check.score}/10.{lacking} {reasoning}"
+    print(f"   Resume:       {resume_pdf}\n   Cover letter: {cover_pdf}")
+    if args.dry_run:
+        print(f"   Site: {sites.describe(job.url, job.apply_url, job.site)['hint']}")
+        rel = resume_pdf.relative_to(OUTPUT_DIR).as_posix()
+        log_application(job, score, "TAILORED_DRY_RUN", f"PDF: {rel} | Reason: {reasoning}")
+        RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning,
+                             "resume_pdf": resume_pdf, "cover_pdf": cover_pdf, "status": "TAILORED"})
+        return False
+    return await apply_step(job, score, reasoning, resume_pdf, cover_pdf, tailored.cover_letter, args, config, profile)
+
+
 async def run(args: argparse.Namespace) -> int:
     config = load_json("config.json")
     profile = load_json("candidate_profile.json")
@@ -368,13 +465,13 @@ async def run(args: argparse.Namespace) -> int:
     min_score = config["tailoring"].get("min_match_score", 7)
     max_apps = args.max_apps or (args.auto and config.get("schedule", {}).get("max_applications_per_run")) \
         or config["applier"].get("max_applications_per_run", 5)
-    resume_name, cover_name = resume_file_names(profile, config)
     OUTPUT_DIR.mkdir(exist_ok=True)
     if args.hours_old:
         config["search"]["hours_old"] = args.hours_old
         config.get("dice", {}).pop("hours_old", None)  # the override covers Dice too
 
     applied = 0
+    run_started = datetime.now()
     try:
         if not args.dry_run:
             if apply_to_job is None:
@@ -405,73 +502,91 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"\nReached max applications for this run ({max_apps}).")
                 return 0
 
-        # 1. Discover
-        pending_keys = {i["job_obj"].key for i in load_pending()}
-        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice")) if j.key not in pending_keys]
+        # 1. Discover. Jobs that earlier runs matched but had no time or AI requests for are still in the queue.
+        queue = [] if args.dry_run else load_queue()
+        waiting = {i["job_obj"].key for i in load_pending()} | {i["job_obj"].key for i in queue}
+        names = {i["job_obj"].identity for i in queue if i["job_obj"].identity}
+        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice"))
+                if j.key not in waiting and j.identity not in names]
         # Good matches whose application broke off last time go first (stable sort: the rest keep their order).
         unfinished = scraper.load_unfinished(LOG_PATH, min_score)
         jobs.sort(key=lambda j: -unfinished.get(j.key, 0))
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
-        if not jobs:
+        if queue:
+            print(f"{len(queue)} job(s) from earlier runs are still waiting in the queue.")
+        if not jobs and not queue:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
-        scoring_failures = 0
-        for i, job in enumerate(jobs, 1):
-            if applied >= max_apps:
-                print(f"\nReached max applications for this run ({max_apps}).")
-                break
-            print(f"\n[{i}/{len(jobs)}] {job.title} @ {job.company} ({job.location}) - from {sites.site_name(sites.site_key(job.url, job.site))}")
-
-            # 2. Score
-            ai_costs.current_job = f"{job.company} - {job.title}"
-            try:
-                fit = tailor.score_job(job)
-            except Exception as exc:
-                if reason := fatal_api_reason(exc):
-                    raise FatalAPIError(reason) from exc  # not logged, so the job is retried next run
-                logger.warning("Scoring failed: %s", exc)
-                scoring_failures += 1
-                if scoring_failures >= MAX_SCORING_FAILURES:
-                    raise FatalAPIError(f"The AI failed on {scoring_failures} jobs in a row. Last error: "
-                                        f"{type(exc).__name__}: {' '.join(str(exc).split())[:400]}") from exc
-                log_application(job, "", "ERROR", f"Scoring failed: {exc}")
-                continue
-            scoring_failures = 0
-            print(f"   Match score: {fit.score}/10 - {fit.reasoning}")
-            if fit.score < min_score:
-                log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
-                continue
-
-            # 3. Tailor + render PDFs
-            try:
-                tailored = tailor.tailor(job, profile["personal"]["full_name"])
-                # One folder per job; the files inside keep the same plain name for every job.
-                folder = OUTPUT_DIR / safe_filename(datetime.now().strftime("%Y-%m-%d"), job.company, job.title)
-                folder.mkdir(parents=True, exist_ok=True)
-                resume_pdf = render_resume_pdf(tailored, profile, folder / resume_name)
-                cover_pdf = render_cover_letter_pdf(tailored, job, profile, folder / cover_name)
-            except Exception as exc:
-                if reason := fatal_api_reason(exc):
-                    raise FatalAPIError(reason) from exc
-                logger.warning("Tailoring failed: %s", exc)
-                log_application(job, fit.score, "ERROR", f"Tailoring failed: {exc}")
-                continue
-            print(f"   Resume:       {resume_pdf}\n   Cover letter: {cover_pdf}")
-
-            if args.dry_run:
-                print(f"   Site: {sites.describe(job.url, job.apply_url, job.site)['hint']}")
-                rel = resume_pdf.relative_to(OUTPUT_DIR).as_posix()
-                log_application(job, fit.score, "TAILORED_DRY_RUN", f"PDF: {rel} | Reason: {fit.reasoning}")
-                RUN_TAILORED.append({"job": job, "score": fit.score, "reasoning": fit.reasoning,
-                                     "resume_pdf": resume_pdf, "cover_pdf": cover_pdf, "status": "TAILORED"})
-                continue
-
-            # 4-5. Per-job go/no-go, then the browser application
-            if await apply_step(job, fit.score, fit.reasoning, resume_pdf, cover_pdf, tailored.cover_letter,
-                                args, config, profile):
-                applied += 1
+        scorer = Scorer(tailor, min_score)
+        if args.auto and not args.dry_run:
+            # Nobody is waiting: score everything first, then apply to the best matches first. A job that isn't
+            # reached stays in the queue for the next run.
+            queue += [{"job_obj": j, "score": None, "reasoning": "", "added": datetime.now().strftime("%Y-%m-%d %H:%M")}
+                      for j in jobs]
+            save_queue(queue)
+            limit: FatalAPIError | None = None
+            unscored = [i for i in queue if i["score"] is None]
+            for n, item in enumerate(unscored, 1):
+                try:
+                    fit = scorer.score(item["job_obj"], f"[scoring {n}/{len(unscored)}]")
+                except FatalAPIError as exc:   # jobs that already have a score can still be applied to
+                    limit = exc
+                    print(f"   Scoring stopped: {exc}")
+                    break
+                if fit is None:
+                    queue.remove(item)
+                else:
+                    item["score"], item["reasoning"] = fit.score, fit.reasoning
+                save_queue(queue)
+            ready = sorted((i for i in queue if i["score"] is not None),
+                           key=lambda i: (-i["score"], sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice"))
+            print(f"\n{len(ready)} job(s) to apply to, best match first.")
+            hours = float(config.get("schedule", {}).get("max_run_hours", 5))
+            for n, item in enumerate(ready, 1):
+                if applied >= max_apps:
+                    print(f"\nReached max applications for this run ({max_apps}).")
+                    break
+                if datetime.now() - run_started > timedelta(hours=hours):
+                    print(f"\nThis run has taken {hours:g} hours, so it stops here.")
+                    break
+                job = item["job_obj"]
+                print(f"\n[{n}/{len(ready)}] {job.title} @ {job.company} ({job.location})\n"
+                      f"   Match score: {item['score']}/10 - {item['reasoning']}")
+                try:
+                    applied += await tailor_and_apply(job, item["score"], item["reasoning"], tailor, args, config, profile)
+                except (FatalAPIError, StopRun):
+                    if job.key in {i["job_obj"].key for i in load_pending()}:   # saved with its PDFs instead
+                        queue.remove(item)
+                        save_queue(queue)
+                    raise
+                queue.remove(item)
+                save_queue(queue)
+            left = sum(1 for i in queue if i["score"] is not None)
+            if left:
+                print(f"\n{left} matching job(s) stay in the queue for the next run.")
+            if limit and not applied:
+                raise limit
+        else:
+            for i, item in enumerate([*queue, *({"job_obj": j, "score": None} for j in jobs)], 1):
+                if applied >= max_apps:
+                    print(f"\nReached max applications for this run ({max_apps}).")
+                    break
+                job, score, reasoning = item["job_obj"], item["score"], item.get("reasoning", "")
+                label = f"[{i}/{len(queue) + len(jobs)}]"
+                if score is None:
+                    fit = scorer.score(job, label)
+                    if fit is None:
+                        if item in queue:
+                            save_queue([q for q in load_queue() if q["job_obj"].key != job.key])
+                        continue
+                    score, reasoning = fit.score, fit.reasoning
+                else:
+                    print(f"\n{label} {job.title} @ {job.company} ({job.location})\n   Match score: {score}/10 - {reasoning}")
+                applied += await tailor_and_apply(job, score, reasoning, tailor, args, config, profile)
+                if item in queue:
+                    save_queue([q for q in load_queue() if q["job_obj"].key != job.key])
     except StopRun as stop:
         print(f"\nSTOPPED: {stop}")
         return stop.code
@@ -583,6 +698,8 @@ def report(days: int = 7) -> None:
         budget = 0.0
     if use := ai_costs.summary(budget, bool(os.environ.get("GEMINI_PAID_API_KEY"))):
         print("\n" + "\n".join(use))
+    if waiting := len(load_queue()):
+        print(f"\nWaiting in the queue for the next run: {waiting} job(s)")
     if RUNS_PATH.exists():
         with RUNS_PATH.open(newline="", encoding="utf-8") as f:
             runs = list(csv.DictReader(f))[-10:]

@@ -16,7 +16,7 @@
       "linkedin",
       "dice"
     ],
-    "results_per_search": 15,
+    "results_per_search": 30,
     "hours_old": 24,
     "country_indeed": "USA",
     "is_remote": false
@@ -38,7 +38,7 @@
                            "openshift", "sre", "site reliability", "release engineer", "cloud"],
     "exclude_companies": [],
     "exclude_title_words": ["power platform", "project manager", "materials manager"],
-    "results_per_search": 25
+    "results_per_search": 100
   },
   "ai": {
     "provider": "gemini",
@@ -56,7 +56,9 @@
     "seconds_between_calls": 6
   },
   "tailoring": {
-    "min_match_score": 7
+    "min_match_score": 5,
+    "target_resume_score": 8,
+    "max_revisions": 2
   },
   "applier": {
     "model": "claude-opus-5-5",
@@ -72,7 +74,8 @@
       "10:00"
     ],
     "catch_up_hours": 4,
-    "max_applications_per_run": 10,
+    "max_applications_per_run": 60,
+    "max_run_hours": 5,
     "mode": "apply"
   },
   "output": {

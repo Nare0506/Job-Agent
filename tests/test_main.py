@@ -8,8 +8,8 @@ import httpx
 import pytest
 
 import main
-from conftest import make_job
-from tailor import BulletGroup, FitScore, RoleRewrite, SkillGroup, TailoredApplication
+from conftest import make_job, write_config
+from tailor import BulletGroup, FitScore, ResumeCheck, RoleRewrite, SkillGroup, TailoredApplication
 
 
 def args(**kw):
@@ -46,6 +46,12 @@ class FakeTailor:
             raise FakeTailor.fail_scoring
         return FitScore(score=FakeTailor.scores.get(job.company, 8), reasoning=f"fit for {job.company}",
                         matching_qualifications=[], missing_qualifications=[])
+
+    resume_score = 8
+
+    def tailor_to_target(self, job, name, target, max_revisions):
+        check = ResumeCheck(score=FakeTailor.resume_score, show_better=[], lacking=["Azure"])
+        return self.tailor(job, name), check
 
     def tailor(self, job, name):
         if FakeTailor.fail_tailoring:
@@ -146,6 +152,7 @@ def test_full_run_applies_and_respects_max_apps(pipeline, sandbox):
 
 
 def test_auto_mode_uses_schedule_cap_and_passes_auto(pipeline, sandbox):
+    write_config(sandbox, schedule={"max_applications_per_run": 10})
     pipeline.jobs = jobs(*[f"C{i}" for i in range(12)])
     assert pipeline.run(auto=True, yes=False) == 0
     assert len(pipeline.applied) == 10  # config.json schedule.max_applications_per_run
@@ -346,3 +353,52 @@ def test_crashed_application_is_tried_once_more_by_the_next_run(pipeline, sandbo
     asyncio.run(main.run(args(auto=True)))
     assert len(pipeline.applied) == 2 and main.load_pending() == []
     assert [i["status"] for i in main.load_unfinished_by_hand()] == ["NOT_SUBMITTED"]   # now it is yours
+
+
+# ---- the queue and the resume score ----------------------------------------------------
+def test_auto_run_applies_best_first_and_keeps_the_rest_for_the_next_run(pipeline, sandbox):
+    pipeline.jobs = jobs("Ok", "Best", "Good", "Poor")
+    FakeTailor.scores = {"Ok": 5, "Best": 10, "Good": 7, "Poor": 3}
+    pipeline.run(auto=True, max_apps=2)
+    assert [c for c, _ in pipeline.applied] == ["Best", "Good"]
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("Ok", 5)]
+    pipeline.jobs = jobs("Ok", "New")          # the search may or may not find it again
+    FakeTailor.scores = {"Ok": 1, "New": 6}    # it isn't scored again
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied][2:] == ["New", "Ok"] and main.load_queue() == []
+
+
+def test_limit_while_writing_a_resume_keeps_the_whole_queue(pipeline, sandbox):
+    pipeline.jobs = jobs("A", "B")
+    main.log_application(pipeline.jobs[0], 8, "ERROR", "an earlier crash")
+    FakeTailor.fail_tailoring = main.FatalAIError("daily limit")
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    assert [i["job_obj"].company for i in main.load_queue()] == ["A", "B"]
+
+
+def test_limit_while_scoring_still_applies_to_scored_jobs(pipeline, sandbox, monkeypatch):
+    pipeline.jobs = jobs("A", "B")
+    real = FakeTailor.score_job
+    def score(self, job):
+        if job.company == "B":
+            raise main.FatalAIError("daily limit")
+        return real(self, job)
+    monkeypatch.setattr(FakeTailor, "score_job", score)
+    pipeline.run(auto=True)
+    assert pipeline.applied == [("A", True)]
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("B", None)]
+
+
+def test_old_queue_entries_expire(sandbox):
+    item = {"job_obj": make_job(), "score": 8, "reasoning": "", "added": "2026-01-01 00:00"}
+    main.save_queue([item])
+    assert main.load_queue() == []
+
+
+def test_resume_below_target_is_still_sent_and_says_what_is_missing(pipeline, sandbox, monkeypatch):
+    monkeypatch.setattr(FakeTailor, "resume_score", 6)
+    pipeline.jobs = jobs("A")
+    pipeline.run(auto=True)
+    assert pipeline.applied == [("A", True)]
+    assert "Tailored resume 6/10. Not in your resume: Azure." in log_rows(sandbox)[0]["Notes"]

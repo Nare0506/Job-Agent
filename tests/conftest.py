@@ -73,6 +73,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(main, "LOG_PATH", tmp_path / "applications_log.csv")
     monkeypatch.setattr(main, "PENDING_PATH", tmp_path / "pending_applications.json")
+    monkeypatch.setattr(main, "QUEUE_PATH", tmp_path / "job_queue.json")
     monkeypatch.setattr(main, "RUNS_PATH", tmp_path / "runs_log.csv")
     monkeypatch.setattr(answers, "SAVED_PATH", tmp_path / "saved_answers.json")
     monkeypatch.setattr(answers, "ANSWERS_LOG", tmp_path / "answers_log.csv")

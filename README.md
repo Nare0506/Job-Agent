@@ -7,7 +7,7 @@
 
 Scrapes LinkedIn + Indeed + Dice, scores each job 1–10 against your master resume with AI (Google
 Gemini's free tier by default, or Claude),
-tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
+tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 5+, then fills
 the application in a visible browser with `browser-use`. Run it by hand and it **pauses for
 your approval before Submit**, or let it run by itself every day at 4:00 and 10:00 AM Eastern
 (see [Daily unattended runs](#daily-unattended-runs)). Every job is logged to `applications_log.csv`.
@@ -25,6 +25,7 @@ job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── dice.py                  # Dice search, through Dice's free public job search service
+├── dice_form.py             # Fills in Dice's own application form without AI requests
 ├── terminal.py              # Terminal questions that ignore keys pressed too early
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
@@ -247,6 +248,18 @@ window. An application that crashed or ran out of steps before Submit is tried o
 (`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
 that was cut off is started once more, and `--report` says so. A scheduled run that writes nothing to
 its log for 30 minutes is ended and started once more; one that takes 5¾ hours is ended.
+
+**Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
+matches first. Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
+AI limits) stay in `job_queue.json` for 7 days and are applied to by the next runs.
+
+**Resume score.** Each tailored resume is scored against its job. Below `tailoring.target_resume_score` (8) it is
+revised up to `max_revisions` times, only with facts from the master resume. If the job asks for things you don't
+have, it can stay lower: the best version is sent, and the log says what is missing.
+
+**Dice's own form** is filled in by `dice_form.py`, not by the AI. When it meets something it doesn't know, it
+stops before Submit, notes the form's labels in `logs/dice_form.log`, and the browser agent takes over
+(`applier.use_dice_form: false` turns it off).
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),

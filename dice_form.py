@@ -1,0 +1,299 @@
+"""
+dice_form.py - Fills in Dice's own application form without AI requests.
+
+Dice's form is short: resume and cover letter, sometimes a page of questions, then Submit. A script does
+that in a minute or two, where the browser agent needs dozens of Gemini requests. Questions go to answers.py,
+which reuses the answers it has saved.
+
+The script only goes on while it recognises everything on the page. If it doesn't, it stops BEFORE Submit,
+writes the form's labels and buttons to logs/dice_form.log (never your answers) and returns None, and the
+browser agent takes over. Once Submit was clicked it never hands over, so nothing is sent twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from scraper import Job
+
+logger = logging.getLogger(__name__)
+
+LOG_FILE = Path(__file__).resolve().parent / "logs" / "dice_form.log"
+FORM_URL = "https://www.dice.com/job-applications/{}/wizard"
+_JOB_ID = re.compile(r"dice\.com/job-detail/([0-9a-f-]{36})", re.I)
+
+DONE = re.compile(r"application (?:has been |was |is )?(?:successfully )?(?:submitted|sent|received)|"
+                  r"thank(?:s| you) for (?:applying|your application)|successfully applied", re.I)
+ALREADY = re.compile(r"you(?:'ve|’ve| have)? already applied|already applied (?:to|for) this|you applied (?:on|to)\b", re.I)
+CLOSED = re.compile(r"no longer (?:accepting|available|active)|job (?:has )?(?:expired|been closed|is closed)|position (?:has been )?filled", re.I)
+SUBMIT = re.compile(r"^\s*submit(?: (?:my |your )?application)?\s*$", re.I)
+NEXT = re.compile(r"^\s*(?:next|continue|save (?:and|&) continue|review)\s*$", re.I)
+REPLACE = re.compile(r"^\s*(?:replace|change|upload|upload (?:a )?(?:new |different )?(?:resume|file)|replace resume|change resume)\s*$", re.I)
+UPLOAD_COVER = re.compile(r"(?:upload|add|attach|replace).{0,12}cover letter", re.I)
+
+MAX_PAGES = 8
+WAIT_MS = 20_000
+CONFIRM_SECONDS = 45
+
+# Every question on the page with its label. Each field gets a data-ja number so it can be found again.
+_FIELDS_JS = r"""() => {
+  const root = document.querySelector('main') || document.body, out = [], groups = {};
+  const text = e => (e ? e.innerText || e.textContent || '' : '').replace(/\s+/g, ' ').trim();
+  const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+                       return r.width > 0 && r.height > 0 && s.visibility !== 'hidden'; };
+  const own = l => { const c = l.cloneNode(true); c.querySelectorAll('select, input, textarea, button').forEach(x => x.remove()); return text(c); };
+  const label = e => [...(e.labels || [])].map(own).join(' ')
+      || (e.getAttribute('aria-labelledby') || '').split(/\s+/).map(i => i && text(document.getElementById(i))).filter(Boolean).join(' ')
+      || e.getAttribute('aria-label') || e.placeholder || '';
+  let n = 0;
+  for (const e of root.querySelectorAll('input, select, textarea, [role=combobox], [contenteditable=true]')) {
+    if (e.closest('header, nav, footer') || ['hidden', 'file', 'search', 'submit', 'button'].includes(e.type)) continue;
+    const choice = e.type === 'radio' || e.type === 'checkbox';
+    if (!shown(e) && !(choice && shown(e.closest('label') || e.parentElement))) continue;
+    e.dataset.ja = String(n++);
+    if (e.type === 'radio') {
+      const box = e.closest('fieldset, [role=radiogroup]'), key = e.name || (box && text(box)) || e.dataset.ja;
+      const q = box ? (text(box.querySelector('legend')) || label(box)) : '';
+      const g = groups[key] ||= (out.push({kind: 'radio', label: q, required: false, filled: false, options: []}), out[out.length - 1]);
+      g.options.push([label(e), e.dataset.ja]); g.filled ||= e.checked;
+      continue;
+    }
+    const native = ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName) && e.getAttribute('role') !== 'combobox';
+    out.push({kind: !native ? 'unknown' : e.type === 'checkbox' ? 'checkbox' : e.tagName === 'SELECT' ? 'select' : 'text',
+              id: e.dataset.ja, label: label(e), required: e.required || e.getAttribute('aria-required') === 'true',
+              filled: e.type === 'checkbox' ? e.checked : native && !!e.value,
+              options: e.tagName === 'SELECT' ? [...e.options].filter(o => o.value).map(o => [text(o), o.value]) : []});
+  }
+  return out;
+}"""
+
+
+class NotRecognised(Exception):
+    """Something on the form this script doesn't know. The browser agent takes over."""
+
+
+def form_url(job: Job) -> str:
+    match = _JOB_ID.search(job.apply_url) or _JOB_ID.search(job.url)
+    return FORM_URL.format(match.group(1)) if match else ""
+
+
+def _plain(answer: str) -> str:
+    """AnswerDesk adds a line "(confidence: ...)" for the browser agent."""
+    lines = answer.strip().splitlines()
+    if lines and lines[-1].startswith("(confidence:"):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+async def _text(page) -> str:
+    return re.sub(r"\s+", " ", await page.evaluate("() => (document.querySelector('main') || document.body).innerText || ''"))
+
+
+async def _button(page, pattern: re.Pattern):
+    for role in ("button", "link"):
+        for item in await page.get_by_role(role, name=pattern).all():
+            if await item.is_visible() and await item.is_enabled():
+                return item
+    return None
+
+
+async def _upload(page, pattern: re.Pattern, pdf: Path) -> bool:
+    """Give the file to the control that `pattern` names. False if there is no such control."""
+    button = await _button(page, pattern)
+    if button is None:
+        return False
+    try:
+        async with page.expect_file_chooser(timeout=5000) as chooser:
+            await button.click()
+        await (await chooser.value).set_files(str(pdf))
+        return True
+    except Exception:
+        pass   # the button opened a panel with a file box instead
+    boxes = page.locator("input[type=file]")
+    if await boxes.count() == 1:
+        await boxes.first.set_input_files(str(pdf))
+        return True
+    raise NotRecognised(f"no single file box behind the button {pattern.pattern[:30]!r}")
+
+
+async def _add_resume(page, pdf: Path) -> bool:
+    """Upload the tailored resume, replacing the one Dice preselects. False if this page has no resume part."""
+    text = await _text(page)
+    boxes = page.locator("input[type=file]")
+    done = await _upload(page, REPLACE, pdf)
+    if not done and await boxes.count() == 1 and "resume" in text.lower():
+        await boxes.first.set_input_files(str(pdf))
+        done = True
+    if done:
+        try:
+            await page.get_by_text(pdf.name).first.wait_for(timeout=WAIT_MS)
+        except Exception:
+            raise NotRecognised("the uploaded resume's name did not show up") from None
+        await page.wait_for_timeout(1500)
+    return done
+
+
+async def _fill(page, field: dict, answer: Callable[[str, str, str], str]) -> None:
+    kind, label = field["kind"], field["label"].strip()
+    if field["filled"]:
+        return
+    if kind == "unknown" or not label or (kind == "radio" and any(not o for o, _ in field["options"])):
+        if field["required"] or kind == "radio":
+            raise NotRecognised(f"a {kind} field: {label or 'no label'}")
+        return
+    if kind == "checkbox" and not field["required"]:
+        return
+    names = [o for o, _ in field["options"]] or (["Yes", "No"] if kind == "checkbox" else [])
+    value = _plain(answer(label, " | ".join(names), kind))
+    if not value or value.startswith("NO ANSWER"):
+        if field["required"]:
+            raise NotRecognised(f"no answer for: {label}")
+        return
+    if kind == "text":
+        await page.locator(f"[data-ja='{field['id']}']").fill(value)
+        return
+    match = next((v for o, v in field["options"] if o.casefold() == value.casefold()), None)
+    if kind == "checkbox":
+        if value.casefold() != "yes":
+            raise NotRecognised(f"a required box we don't agree to: {label}")
+        await page.locator(f"[data-ja='{field['id']}']").check(force=True)
+    elif match is None:
+        raise NotRecognised(f"the answer isn't one of the options for: {label}")
+    elif kind == "select":
+        await page.locator(f"[data-ja='{field['id']}']").select_option(match)
+    else:
+        await page.locator(f"[data-ja='{match}']").check(force=True)
+
+
+async def _describe(page, reason: str) -> None:
+    """Labels, buttons and headings of the page we didn't recognise, so the script can learn it."""
+    try:
+        fields = [{k: f[k] for k in ("kind", "label", "required")} | {"options": [o for o, _ in f["options"]][:12]}
+                  for f in await page.evaluate(_FIELDS_JS)]
+        parts = await page.evaluate("""() => { const r = document.querySelector('main') || document.body;
+            const t = s => [...r.querySelectorAll(s)].map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 80)).filter(Boolean);
+            return {headings: t('h1,h2,h3,legend'), buttons: t('button,a[role=button],[role=button]').slice(0, 40),
+                    files: r.querySelectorAll('input[type=file]').length}; }""")
+        LOG_FILE.parent.mkdir(exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} {reason}\n  page: {page.url.split('?')[0]}\n  {parts}\n  fields: {fields}\n")
+    except Exception as exc:
+        logger.debug("Could not describe the form: %s", exc)
+
+
+async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callable[[str, str, str], str],
+               approve: Callable[[str], bool]) -> tuple[str, str] | None:
+    """Fill in and submit one form. Returns (status, notes), or None when the browser agent should do it."""
+    clicked = False
+    notes: list[str] = []
+    try:
+        await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        resume_added = False
+        for _ in range(MAX_PAGES):
+            await _settle(page)
+            text = await _text(page)
+            if re.search(r"/login|/signin|/register", page.url):
+                return "LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again (dashboard: Log in to job sites)."
+            if ALREADY.search(text):
+                return "ALREADY_APPLIED", "ALREADY_APPLIED: Dice says you applied to this job before"
+            if CLOSED.search(text):
+                return "JOB_CLOSED", "Dice says the job is closed"
+            if "/job-applications/" not in page.url:
+                raise NotRecognised("the application opens on another page")
+            if not resume_added:
+                resume_added = await _add_resume(page, resume_pdf)
+                if resume_added:
+                    try:
+                        if await _upload(page, UPLOAD_COVER, cover_pdf):
+                            await page.get_by_text(cover_pdf.name).first.wait_for(timeout=WAIT_MS)
+                            notes.append("cover letter added")
+                    except Exception as exc:
+                        raise NotRecognised(f"the cover letter upload: {type(exc).__name__}") from None
+            for field in await page.evaluate(_FIELDS_JS):
+                await _fill(page, field, answer)
+            submit = await _button(page, SUBMIT)
+            if submit is None:
+                button = await _button(page, NEXT)
+                if button is None:
+                    raise NotRecognised("no Next or Submit button")
+                before = await _text(page)
+                await button.click()
+                if not await _changed(page, before):
+                    raise NotRecognised("Next did not open the next page")
+                continue
+            if not resume_added:
+                raise NotRecognised("Submit came before a place for the resume")
+            if not approve(f"Dice form filled in with {resume_pdf.name}" + (f" ({', '.join(notes)})" if notes else "")):
+                return "NOT_SUBMITTED", "You did not approve it"
+            clicked = True
+            await submit.click()
+            for _ in range(CONFIRM_SECONDS):
+                await page.wait_for_timeout(1000)
+                try:
+                    if DONE.search(await _text(page)):
+                        return "SUBMITTED", "Dice confirmed the application" + (f" ({', '.join(notes)})" if notes else "")
+                except Exception:   # the page is changing
+                    continue
+            await _describe(page, "no confirmation after Submit")
+            return "APPROVED_UNCONFIRMED", "Submit was clicked on Dice, but no confirmation showed up: check it by hand."
+        raise NotRecognised(f"more than {MAX_PAGES} pages")
+    except Exception as exc:
+        if clicked:
+            return "APPROVED_UNCONFIRMED", f"Submit was clicked on Dice, then: {type(exc).__name__}. Check it by hand."
+        reason = str(exc) if isinstance(exc, NotRecognised) else f"{type(exc).__name__}: {str(exc).splitlines()[0][:150] if str(exc) else ''}"
+        print(f"   Dice's form needs the browser agent ({reason})", flush=True)
+        await _describe(page, reason)
+        return None
+
+
+async def _settle(page) -> None:
+    """Wait until the form has drawn its buttons (the page loads empty and fills itself in)."""
+    try:
+        await page.wait_for_load_state("networkidle", timeout=10_000)
+    except Exception:
+        pass
+    for _ in range(20):
+        if await _button(page, SUBMIT) or await _button(page, NEXT) or "/job-applications/" not in page.url:
+            return
+        text = await _text(page)
+        if ALREADY.search(text) or CLOSED.search(text):
+            return
+        await page.wait_for_timeout(500)
+
+
+async def _changed(page, before: str) -> bool:
+    for _ in range(40):
+        await page.wait_for_timeout(500)
+        try:
+            if await _text(page) != before:
+                await page.wait_for_timeout(1000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path, answer, approve, profile: Path, executable: str,
+                        headless: bool) -> tuple[str, str] | None:
+    """Open the saved browser profile and walk through the job's Dice form."""
+    url = form_url(job)
+    if not url:
+        return None
+    from playwright.async_api import async_playwright
+
+    print("   Filling in Dice's form (no AI requests except for new questions)", flush=True)
+    async with async_playwright() as p:
+        context = await p.chromium.launch_persistent_context(
+            str(profile), executable_path=executable, headless=headless, no_viewport=True,
+            args=["--no-first-run", "--no-default-browser-check",
+                  *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])])
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            return await walk(page, url, resume_pdf, cover_pdf, answer, approve)
+        finally:
+            await context.close()
