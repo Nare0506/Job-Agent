@@ -54,7 +54,7 @@ job-agent/
 ├── applications_log.csv     # Every job, created on first run
 ├── runs_log.csv             # One row per run: how many were submitted, need you, ... (git-ignored)
 ├── answers_log.csv          # Every question the agent answered, per application (git-ignored)
-├── saved_answers.json       # Answers reused across applications; edit to correct one (git-ignored)
+├── saved_answers.json       # Answers reused across applications; to correct one, edit it and add "keep": true (git-ignored)
 ├── logs/                    # Output of the scheduled runs (git-ignored)
 ├── browser_profile/         # Your job site logins (git-ignored, created by portals.py login)
 └── portal_applications.csv  # Applications synced from the job sites (git-ignored)
@@ -207,7 +207,7 @@ with a skill are counted from the dates of the roles that mention it.
 * Every question and answer is written to `answers_log.csv` (company, job, question, answer,
   confidence, why). Check it after the first few runs.
 * Answers that fit any company are saved in `saved_answers.json` and reused, so every
-  application answers the same way. Edit an answer there to correct it for all later runs.
+  application answers the same way. To correct one for all later runs, edit it there and add `"keep": true`.
 * Add facts to `candidate_profile.json` (e.g. `preferences.salary_number`,
   `preferences.willing_to_travel`, `standard_answers`) to steer answers.
 
@@ -256,6 +256,10 @@ AI limits) stay in `job_queue.json` for 7 days and are applied to by the next ru
 **Resume score.** Each tailored resume is scored against its job. Below `tailoring.target_resume_score` (8) it is
 revised up to `max_revisions` times, only with facts from the master resume. If the job asks for things you don't
 have, it can stay lower: the best version is sent, and the log says what is missing.
+
+**Changing your resume or profile.** Nothing made from the old version is used again: waiting jobs are scored
+again, saved applications get new PDFs, and saved answers are decided again (add `"keep": true` to an answer in
+`saved_answers.json` to keep it).
 
 **Dice's own form** is filled in by `dice_form.py`, not by the AI. When it meets something it doesn't know, it
 stops before Submit, notes the form's labels in `logs/dice_form.log`, and the browser agent takes over

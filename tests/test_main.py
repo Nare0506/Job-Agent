@@ -402,3 +402,54 @@ def test_resume_below_target_is_still_sent_and_says_what_is_missing(pipeline, sa
     pipeline.run(auto=True)
     assert pipeline.applied == [("A", True)]
     assert "Tailored resume 6/10. Not in your resume: Azure." in log_rows(sandbox)[0]["Notes"]
+
+
+# ---- a new master resume ---------------------------------------------------------------
+def new_resume(sandbox):
+    path = sandbox / "master_resume.txt"
+    path.write_text(path.read_text(encoding="utf-8") + "\nCERTIFICATIONS\nCKA\n", encoding="utf-8")
+
+
+def test_new_master_resume_rescores_the_queue_and_remakes_saved_pdfs(pipeline, sandbox):
+    pipeline.jobs = jobs("Retry", "Queued")
+    FakeTailor.scores = {"Retry": 9, "Queued": 6}
+    pipeline.results = {"Retry": ("ERROR", "Agent crashed")}
+    pipeline.run(auto=True, max_apps=1)
+    old_pdf, = [i["resume_pdf"] for i in main.load_pending()]
+    main.Path(old_pdf).write_bytes(b"old resume")
+
+    new_resume(sandbox)
+    pipeline.jobs, pipeline.results, pipeline.applied = [], {}, []
+    FakeTailor.scores = {"Retry": 7, "Queued": 10}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Queued", "Retry"]     # by their new scores
+    assert main.Path(old_pdf).read_bytes() != b"old resume"
+    assert main.load_queue() == main.load_pending() == []
+
+
+def test_unchanged_resume_keeps_scores_and_pdfs(pipeline, sandbox):
+    pipeline.jobs = jobs("Retry", "Queued")
+    pipeline.results = {"Retry": ("ERROR", "Agent crashed")}
+    pipeline.run(auto=True, max_apps=1)
+    pipeline.jobs, pipeline.results = [], {}
+    FakeTailor.fail_scoring = AssertionError("must not score again")
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Retry", "Retry", "Queued"]
+
+
+def test_finish_makes_a_new_resume_after_a_change_or_leaves_the_job_to_you(pipeline, sandbox, capsys):
+    pipeline.jobs = jobs("Wall")
+    pipeline.results = {"Wall": ("BLOCKED", "CAPTCHA")}
+    pipeline.run(auto=True)
+    pdf = main.load_unfinished_by_hand()[0]["resume_pdf"]
+    pdf.write_bytes(b"old resume")
+    new_resume(sandbox)
+    pipeline.results, pipeline.applied = {}, []
+    details = pdf.parent / "job.json"
+    saved = details.read_text()
+    details.unlink()                                  # logged before the job's text was saved
+    pipeline.run(finish=True)
+    assert pipeline.applied == [] and "Apply by hand" in capsys.readouterr().out
+    details.write_text(saved)
+    pipeline.run(finish=True)
+    assert pipeline.applied == [("Wall", False)] and pdf.read_bytes() != b"old resume"

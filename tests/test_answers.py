@@ -151,3 +151,17 @@ def test_fetch_verification_code_reads_only_new_matching_mail(monkeypatch):
 def test_fetch_verification_code_without_settings_returns_nothing():
     assert answers.email_configured() is False
     assert answers.fetch_verification_code(datetime.now(timezone.utc), wait_seconds=0) == ""
+
+
+def test_saved_answers_from_an_old_resume_are_decided_again_unless_kept(fake_claude, sandbox, job, profile, master_resume):
+    q = "How many years of Python experience?"
+    fake_claude.reply(answers.Decision(answer="5", confidence="high", reason="r", reusable=True))
+    AnswerDesk(job, profile, master_resume, "m").answer(q)
+    fake_claude.reply(answers.Decision(answer="8", confidence="high", reason="r", reusable=True))
+    assert AnswerDesk(job, profile, master_resume + "\nmore", "m").answer(q).startswith("8")
+
+    path = sandbox / "saved_answers.json"
+    saved = json.loads(path.read_text())
+    saved["how many years of python experience"] |= {"answer": "9", "keep": True}
+    path.write_text(json.dumps(saved))
+    assert AnswerDesk(job, profile, "another resume", "m").answer(q) == "9"

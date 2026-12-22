@@ -13,7 +13,8 @@ the browser agent calls answer_question(). This module:
    non-competes...) come only from the profile. When the resume doesn't show a skill, the
    answer is the honest one ("No", "0 years", or "familiar, not used professionally").
 3. Writes every question and answer to answers_log.csv, so you can check what was said for
-   each application. Edit saved_answers.json to correct an answer for every later run.
+   each application. To correct an answer for every later run, edit it in saved_answers.json and
+   add "keep": true. Without that, answers are decided again when your resume or profile changes.
 
 It also reads email verification codes (Greenhouse and others send one before Submit) from
 your mailbox over IMAP, read-only, when EMAIL_IMAP_USER and EMAIL_IMAP_PASSWORD are set in .env.
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import csv
 import email
+import hashlib
 import imaplib
 import json
 import logging
@@ -58,6 +60,12 @@ class Decision(BaseModel):
     reusable: bool = Field(description="True if the same answer fits this question at any company")
 
 
+def fingerprint(*sources) -> str:
+    """Changes when the resume or profile changes, so nothing made from the old one is used again."""
+    text = "\n".join(s if isinstance(s, str) else json.dumps(s, sort_keys=True) for s in sources)
+    return hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()[:12]
+
+
 def _norm_q(question: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", question.lower()).strip()
 
@@ -70,9 +78,9 @@ def load_saved() -> dict:
         return {}
 
 
-def _save(question: str, answer: str) -> None:
+def _save(question: str, answer: str, made_from: str = "") -> None:
     data = load_saved()
-    data[_norm_q(question)] = {"question": question, "answer": answer}
+    data[_norm_q(question)] = {"question": question, "answer": answer, "made_from": made_from}
     SAVED_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -121,12 +129,15 @@ class AnswerDesk:
         self.job = job
         self.profile = profile
         self.master_resume = master_resume
+        self.made_from = fingerprint(master_resume, profile)
         self.model = model
         self.backend = backend or ClaudeBackend(model)
 
     def answer(self, question: str, options: str = "", field_type: str = "") -> str:
         key = _norm_q(question)
         saved = load_saved().get(key)
+        if saved and not saved.get("keep") and saved.get("made_from") != self.made_from:
+            saved = None   # decided from an earlier resume or profile
         if saved and not _JOB_SPECIFIC.search(question):
             ans = str(saved.get("answer", ""))
             log_answer(self.job, question, ans, "saved_answers.json", "high")
@@ -140,7 +151,7 @@ class AnswerDesk:
                     "if it is required, finish with status 'blocked' and say which question.")
         reusable = d.reusable and not _JOB_SPECIFIC.search(question) and d.confidence != "low"
         if reusable:
-            _save(question, d.answer)
+            _save(question, d.answer, self.made_from)
         log_answer(self.job, question, d.answer, getattr(self.backend, "name", "AI").lower(), d.confidence, d.reason)
         return f"{d.answer}\n(confidence: {d.confidence}; {d.reason})"
 

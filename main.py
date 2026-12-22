@@ -43,7 +43,9 @@ import anthropic
 from dotenv import load_dotenv
 
 import ai_costs
+import dice
 import sites
+from answers import fingerprint
 from browser_profile import free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
@@ -151,12 +153,13 @@ def save_pending(items: list[dict]) -> None:
     PENDING_PATH.write_text(json.dumps(clean, indent=2), encoding="utf-8")
 
 
-def remember_pending(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str) -> None:
+def remember_pending(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
+                     made_from: str = "") -> None:
     items = [i for i in load_pending() if i["job_obj"].key != job.key]
     items.append({
         "job": asdict(job), "score": score, "reasoning": reasoning,
         "resume_pdf": str(resume_pdf), "cover_pdf": str(cover_pdf), "cover_letter": cover_text,
-        "added": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "added": datetime.now().strftime("%Y-%m-%d %H:%M"), "made_from": made_from,
     })
     save_pending(items)
 
@@ -196,6 +199,23 @@ def save_queue(items: list[dict]) -> None:
     tmp = QUEUE_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(clean, indent=1), encoding="utf-8")
     tmp.replace(QUEUE_PATH)
+
+
+def drop_old_resume_work(resume_print: str, full_print: str) -> int:
+    """After the master resume (or, for PDFs, the profile) changed: score queued jobs again, and put jobs whose PDFs
+    were made from the old one back in the queue so that new PDFs are made. Returns how many jobs that affects."""
+    queue, pending = load_queue(), load_pending()
+    old = [i for i in queue if i["score"] is not None and i.get("made_from") != resume_print]
+    for item in old:
+        item["score"], item["reasoning"] = None, ""
+    stale = [i for i in pending if i.get("made_from") != full_print]
+    known = {i["job_obj"].key for i in queue}
+    queue += [{"job_obj": i["job_obj"], "score": None, "reasoning": "", "added": datetime.now().strftime("%Y-%m-%d %H:%M")}
+              for i in stale if i["job_obj"].key not in known]
+    if old or stale:
+        save_queue(queue)
+        save_pending([i for i in pending if i not in stale])
+    return len(old) + len(stale)
 
 
 # --------------------------------------------------------------------------------------
@@ -238,21 +258,36 @@ def load_unfinished_by_hand() -> list[dict]:
         try:
             details = json.loads((resume.parent / DETAILS_FILE).read_text(encoding="utf-8"))
             job, cover_text = Job(**details["job"]), details["cover_letter"]
+            made_from = details.get("made_from", "")
         except Exception:   # logged before the details were saved: the log has enough to apply
             job = Job(title=row.get("Title", ""), company=row.get("Company", ""), location="", url=row.get("URL", ""),
                       apply_url=row.get("Apply URL") or row.get("URL", ""), description="", site=row.get("Site") or "", date_posted="")
-            cover_text = ""
+            cover_text = made_from = ""
         cover = next((p for p in sorted(resume.parent.glob("*.pdf")) if p != resume), None)
         if cover is None:
             continue
         score = row.get("Match Score") or ""
         items.append({"job": job, "score": int(score) if score.isdigit() else score, "reasoning": reason,
                       "resume_pdf": resume, "cover_pdf": cover, "cover_letter": cover_text,
-                      "status": row["Status"], "happened": happened})
+                      "status": row["Status"], "happened": happened, "made_from": made_from})
     return items
 
 
-async def finish_jobs(args: argparse.Namespace, config: dict, profile: dict) -> int:
+def full_description(job: Job) -> str:
+    """The job's text, fetched again from Dice for jobs logged before it was saved. "" if that isn't possible."""
+    if job.description:
+        return job.description
+    guid = job.url.rstrip("/").rsplit("/", 1)[-1]
+    if "dice.com/job-detail/" not in job.url:
+        return ""
+    try:
+        return dice.DiceClient().description(guid)
+    except dice.DiceError as exc:
+        logger.warning("No Dice description for '%s': %s", job.title, exc)
+        return ""
+
+
+async def finish_jobs(args: argparse.Namespace, config: dict, profile: dict, tailor: Tailor) -> int:
     items = load_unfinished_by_hand()
     if not items:
         print("No job is waiting for you.")
@@ -266,6 +301,15 @@ async def finish_jobs(args: argparse.Namespace, config: dict, profile: dict) -> 
         job = item["job"]
         print(f"\n[{i}/{len(items)}] {job.title} @ {job.company}\n   Stopped last time: {item['status']} - "
               f"{item['happened'] or 'no reason recorded'}")
+        if item["made_from"] != config["_full_print"]:
+            job.description = full_description(job)
+            if not job.description:
+                print("   Its resume was made from your old master resume, and the job's text is gone, so a new one "
+                      f"can't be made. Apply by hand if you still want it: {job.apply_url}")
+                continue
+            print("   Making a new resume, because the old one came from an earlier master resume or profile.")
+            done += await tailor_and_apply(job, item["score"], "", tailor, args, config, profile)
+            continue
         done += await apply_step(job, item["score"], item["reasoning"], item["resume_pdf"], item["cover_pdf"],
                                  item["cover_letter"], args, config, profile)
     return 0
@@ -357,23 +401,27 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     print(f"   Result: {status} - {notes}")
     if status == "ERROR" and quota_used_up(notes):
         # The free AI quota ran out mid-application: nothing was submitted, so try this job again next run.
-        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
+                         config["_full_print"])
         raise FatalAIError("The Gemini free tier's limit (and the paid key's, if you have one) was reached while "
                            "filling in an application. The run "
                            "stopped; that job and the rest are tried again on the next run.")
     if status == "ERROR" and ai_busy(notes):
         # Every model stayed overloaded. Nothing was submitted: keep the job and its PDFs for the next run.
-        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
+                         config["_full_print"])
         raise FatalAIError("Gemini is overloaded right now, so the application could not be finished. Nothing was "
                            "submitted. The job is saved and is tried again first on the next run.")
     if status == RETRY_BROWSER:
-        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
+                         config["_full_print"])
         log_application(job, score, status, f"{pdf_note} | Nothing was sent. Will try again on the next run. {notes}")
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
     if status == "ERROR" and error_count(job) == 0:
         # A crash or a run out of steps, before Submit was approved: worth one more try.
-        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
+                         config["_full_print"])
         notes += " | Tried again on the next run."
     else:
         forget_pending(job)
@@ -381,7 +429,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
             status = "NOT_SUBMITTED"
     if status in FINISH_STATUSES and resume_pdf.parent != OUTPUT_DIR:
         (resume_pdf.parent / DETAILS_FILE).write_text(
-            json.dumps({"job": asdict(job), "cover_letter": cover_text}, indent=2), encoding="utf-8")
+            json.dumps({"job": asdict(job), "cover_letter": cover_text, "made_from": config["_full_print"]}, indent=2), encoding="utf-8")
     log_application(job, score, status, f"{pdf_note} | {notes}")
     RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning, "resume_pdf": resume_pdf,
                          "cover_pdf": cover_pdf, "status": status, "notes": notes})
@@ -457,6 +505,8 @@ async def run(args: argparse.Namespace) -> int:
     config = load_json("config.json")
     profile = load_json("candidate_profile.json")
     config["_master_resume"] = load_master_resume(BASE_DIR)
+    config["_resume_print"] = fingerprint(config["_master_resume"])
+    config["_full_print"] = fingerprint(config["_master_resume"], profile)
     ai = ai_config(config)
     config["_backend"] = make_backend(config)  # shared by tailoring and question answers (one rate limit)
     tailor = Tailor(config["_master_resume"], backend=config["_backend"], scoring_backend=make_scoring_backend(config))
@@ -482,7 +532,10 @@ async def run(args: argparse.Namespace) -> int:
             if busy:
                 raise StopRun(busy, code=2)
             if args.finish:
-                return await finish_jobs(args, config, profile)
+                return await finish_jobs(args, config, profile, tailor)
+
+            if changed := drop_old_resume_work(config["_resume_print"], config["_full_print"]):
+                print(f"Your resume or profile changed: {changed} waiting job(s) get a new score and new PDFs.")
 
             # 0. Jobs from an earlier run whose browser never opened (PDFs already made)
             pending = load_pending()
@@ -539,6 +592,7 @@ async def run(args: argparse.Namespace) -> int:
                     queue.remove(item)
                 else:
                     item["score"], item["reasoning"] = fit.score, fit.reasoning
+                    item["made_from"] = config["_resume_print"]
                 save_queue(queue)
             ready = sorted((i for i in queue if i["score"] is not None),
                            key=lambda i: (-i["score"], sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice"))
