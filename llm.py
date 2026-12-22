@@ -5,7 +5,7 @@ config.json:
     "ai": {
         "provider": "gemini",                  # "gemini" (free with a Google AI Studio key) or "claude"
         "gemini_model": "gemini-3.8-flash",
-        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
         "gemini_browser_model": "gemini-3.6-flash",   # fills in applications
         "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 DEFAULTS = {
     "provider": "gemini",
     "gemini_model": "gemini-3.8-flash",
-    "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
     "gemini_browser_model": "gemini-3.6-flash",
     "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
