@@ -31,6 +31,7 @@ job-agent/
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
 ├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md / GOOGLE_CLOUD.md: run it on a cloud server
 ├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
+├── ai_costs.py              # What each Gemini request used and cost, and the monthly limit
 ├── gemini_browser.py        # Gemini for the browser agent: waits when it's overloaded, then switches model
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
@@ -110,6 +111,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `exclude_companies`, `exclude_title_words` | Skip a job when its company or title contains one of these |
 | `results_per_search` | Up to 100 per search term |
 
+`title_must_contain`, `exclude_title_words` and `exclude_companies` also apply to LinkedIn and Indeed.
 `python dice.py` prints what these settings find right now, without scoring or applying. Applying
 on Dice needs your Dice login saved in the browser profile (`python portals.py login`).
 
@@ -141,6 +143,20 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
   `gemini_model` writes resumes and answers questions, and `gemini_browser_model` followed by
   `gemini_browser_fallback_models` fills in applications. If all run out mid-application, the run
   stops and that job is tried again first on the next run. Claude is more reliable at filling in forms.
+
+### Paying a little when the free limits run out
+
+Optional. The agent uses the free limits first, then a second, paid key, and stops using that one
+when the month's requests have cost `ai.monthly_budget_usd` (10 dollars).
+
+1. At https://aistudio.google.com/apikey create a key in a **new** project. Leave billing off on the
+   project of your first key, or it loses its free limits.
+2. Set up billing for the new project and buy prepaid credit with auto-reload **off**. When the credit
+   is gone, the key stops, so this is the hard limit.
+3. Run `python llm.py --set-paid-key` and paste the new key.
+
+`python main.py --report` shows what this month cost and what an average application uses. Every
+request is in `ai_usage.csv`. Prices are in `ai_costs.py`; the paid model is `ai.gemini_paid_model`.
 
 ## Run
 
@@ -227,7 +243,9 @@ or `LOGIN_REQUIRED`, and the run moves on to the next job. `python main.py --rep
 those under "Need you today" with their links and the reason. To finish them, run
 `python main.py --finish` (or press "Finish … that need you" on the dashboard): the agent fills in
 each form again with the same PDFs and waits while you log in or solve the CAPTCHA in the browser
-window. An application that crashed before Submit is tried once more by the next run.
+window. An application that crashed or ran out of steps before Submit is tried once more by the next run
+(`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
+that was cut off is started once more, and `--report` says so.
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),

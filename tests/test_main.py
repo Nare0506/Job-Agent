@@ -345,3 +345,4 @@ def test_crashed_application_is_tried_once_more_by_the_next_run(pipeline, sandbo
     pipeline.jobs = []
     asyncio.run(main.run(args(auto=True)))
     assert len(pipeline.applied) == 2 and main.load_pending() == []
+    assert [i["status"] for i in main.load_unfinished_by_hand()] == ["NOT_SUBMITTED"]   # now it is yours

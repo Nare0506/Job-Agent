@@ -60,3 +60,19 @@ def test_gives_up_when_every_model_is_busy_and_other_errors_are_not_retried(ask)
         ask(["A"], lambda m, n: BUSY)
     with pytest.raises(ModelHTTPError):
         ask(["A", "B"], lambda m, n: ModelHTTPError(400, "A", "bad request"))
+
+
+def test_paid_key_comes_last_and_respects_the_budget(ask, monkeypatch):
+    monkeypatch.setenv("GEMINI_PAID_API_KEY", "paid-key")
+    used_up = ModelHTTPError(429, "A", {"error": {"message": "limit", "quotaId": "GenerateRequestsPerDayPerProject"}})
+    reply = SimpleNamespace(usage=SimpleNamespace(input_tokens=1000, cache_read_tokens=0, output_tokens=10))
+    answer = lambda m, n: used_up if m == "A" else reply
+    monkeypatch.setattr(gemini_browser, "within_budget", lambda budget: True)
+    result, model, calls, _ = ask(["A", "paid:B"], answer)
+    assert result is reply and calls == ["A", "B"]
+    assert model._provider.client._api_client.api_key == "paid-key"
+    assert gemini_browser.ai_costs.rows()[0]["Key"] == "paid"
+
+    monkeypatch.setattr(gemini_browser, "within_budget", lambda budget: False)
+    with pytest.raises(ModelHTTPError, match="RESOURCE_EXHAUSTED"):
+        ask(["A", "paid:B"], answer)

@@ -9,6 +9,8 @@ config.json:
         "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
         "gemini_browser_model": "gemini-3.6-flash",   # fills in applications
         "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        "gemini_paid_model": "gemini-3.5-flash-lite",   # with GEMINI_PAID_API_KEY: used when the free limits run out
+        "monthly_budget_usd": 10,              # the paid key stops here each month (see ai_costs.py)
         "claude_model": "claude-opus-5-5",
         "seconds_between_calls": 6             # stay under the free tier's requests-per-minute cap
     }
@@ -23,7 +25,7 @@ for a Flash model and 500 for a Flash-Lite one. So each kind of work starts on i
 scoring (one request per job found) on Flash-Lite, resumes and answers on the best Flash model,
 and the browser agent (dozens of requests per application) on another Flash model, then Flash-Lite. A per-minute 429 is
 waited out and retried. When a model's daily cap is used up (or the model isn't offered on the
-free tier), the next model in gemini_fallback_models is tried. When none is left, FatalAIError
+free tier), the next model in gemini_fallback_models is tried. Last comes the paid key, if there is one. When none is left, FatalAIError
 stops the run; jobs that weren't scored aren't logged, so the next run picks them up.
 """
 
@@ -36,6 +38,8 @@ import time
 
 from pydantic import BaseModel
 
+import ai_costs
+
 logger = logging.getLogger(__name__)
 
 DEFAULTS = {
@@ -45,6 +49,8 @@ DEFAULTS = {
     "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
     "gemini_browser_model": "gemini-3.6-flash",
     "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "gemini_paid_model": "gemini-3.5-flash-lite",
+    "monthly_budget_usd": 10,
     "claude_model": "claude-opus-5-5",
     "seconds_between_calls": 6,
 }
@@ -67,6 +73,24 @@ def ai_config(config: dict) -> dict:
     return cfg
 
 
+PAID = "paid:"   # "paid:<model>" in a list of models means: with GEMINI_PAID_API_KEY, within the monthly budget
+
+
+def paid_models(config: dict) -> list[str]:
+    """["paid:<model>"] if a paid key is set up, else []."""
+    cfg = ai_config(config)
+    if cfg["provider"] != "gemini" or not cfg["gemini_paid_model"] or float(cfg["monthly_budget_usd"]) <= 0:
+        return []
+    return [PAID + cfg["gemini_paid_model"]] if clean_key(PAID_KEY_NAME) else []
+
+
+def within_budget(budget: float) -> bool:
+    if (spent := ai_costs.spent_this_month()) < budget:
+        return True
+    logger.warning("The paid Gemini key reached this month's limit ($%.2f of $%.2f)", spent, budget)
+    return False
+
+
 def browser_model(config: dict) -> tuple[str, str]:
     """(provider, model) for the browser agent that fills in applications."""
     cfg = ai_config(config)
@@ -77,7 +101,8 @@ def browser_model(config: dict) -> tuple[str, str]:
 
 def browser_models(config: dict) -> list[str]:
     """Gemini models for the browser agent, best first."""
-    return list(dict.fromkeys([browser_model(config)[1], *ai_config(config)["gemini_browser_fallback_models"]]))
+    return list(dict.fromkeys([browser_model(config)[1], *ai_config(config)["gemini_browser_fallback_models"],
+                               *paid_models(config)]))
 
 
 def make_scoring_backend(config: dict):
@@ -85,7 +110,9 @@ def make_scoring_backend(config: dict):
     cfg = ai_config(config)
     if cfg["provider"] != "gemini" or not cfg["gemini_scoring_models"]:
         return None
-    return GeminiBackend(cfg["gemini_scoring_models"], seconds_between_calls=float(cfg["seconds_between_calls"]))
+    return GeminiBackend([*cfg["gemini_scoring_models"], *paid_models(config)], work="scoring",
+                         seconds_between_calls=float(cfg["seconds_between_calls"]),
+                         budget=float(cfg["monthly_budget_usd"]))
 
 
 def make_backend(config: dict, claude_model: str = ""):
@@ -93,8 +120,9 @@ def make_backend(config: dict, claude_model: str = ""):
     cfg = ai_config(config)
     if cfg["provider"] == "claude":
         return ClaudeBackend(claude_model or cfg["claude_model"])
-    return GeminiBackend([cfg["gemini_model"], *cfg["gemini_fallback_models"]],
-                         seconds_between_calls=float(cfg["seconds_between_calls"]))
+    return GeminiBackend([cfg["gemini_model"], *cfg["gemini_fallback_models"], *paid_models(config)], work="writing",
+                         seconds_between_calls=float(cfg["seconds_between_calls"]),
+                         budget=float(cfg["monthly_budget_usd"]))
 
 
 # --------------------------------------------------------------------------------------
@@ -162,19 +190,26 @@ def clean_key(name: str) -> str:
     return key
 
 
+PAID_KEY_NAME = "GEMINI_PAID_API_KEY"
+
+
 class GeminiBackend:
     name = "Gemini"
     max_waits = 4           # per-minute 429s and 5xx errors waited out per request
     max_wait_seconds = 90
 
-    def __init__(self, models: list[str], seconds_between_calls: float = 6.0):
+    def __init__(self, models: list[str], seconds_between_calls: float = 6.0, work: str = "other",
+                 budget: float = 0.0):
         key = clean_key("GOOGLE_API_KEY") or clean_key("GEMINI_API_KEY")  # same order as Google's library
         if not key:
             raise FatalAIError("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/apikey "
                                "and put it in .env as GEMINI_API_KEY=...")
         from google import genai
 
-        self.client = genai.Client()
+        self.client = genai.Client(api_key=key)
+        self.paid_client = (genai.Client(api_key=clean_key(PAID_KEY_NAME))
+                            if any(m.startswith(PAID) for m in models) else None)
+        self.work, self.budget = work, budget
         self.models = [m for i, m in enumerate(models) if m and m not in models[:i]]
         self.gap = seconds_between_calls
         self._last_call = 0.0
@@ -193,22 +228,32 @@ class GeminiBackend:
             response = self._call(self.models[0], prompt, config)
             if response is not None:
                 return _parsed(response, schema)
-        raise FatalAIError("The Gemini free tier's daily limit is used up for every configured model. The run "
-                           "stopped; the remaining jobs are tried on the next run (limits reset at midnight "
-                           "Pacific time). To do more per day, add models to ai.gemini_fallback_models in "
-                           "config.json.")
+        paid = (f" The paid key can't be used either: this month's limit (${self.budget:.2f}) is reached, its credit "
+                "is used up, or Google refused it." if self.paid_client else "")
+        raise FatalAIError("The Gemini free tier's daily limit is used up for every configured model." + paid +
+                           " The run stopped; the remaining jobs are tried on the next run (free limits reset at "
+                           "midnight Pacific time).")
 
     def _call(self, model: str, prompt: str, config):
         """One request, waiting out short rate limits. None means: this model is done, try the next."""
         from google.genai import errors
 
-        waits = 0
+        waits, paid, name = 0, model.startswith(PAID), model.removeprefix(PAID)
         while True:
+            if paid and not within_budget(self.budget):
+                self.models.pop(0)
+                return None
             self._pace()
             try:
-                return self.client.models.generate_content(model=model, contents=prompt, config=config)
+                client = self.paid_client if paid else self.client
+                response = client.models.generate_content(model=name, contents=prompt, config=config)
+                self._record(name, paid, response)
+                return response
             except errors.APIError as exc:
                 kind = classify_gemini_error(exc)
+                if paid and kind == "fatal":   # the free key still works, so this isn't fatal for the run
+                    logger.warning("The paid Gemini key was refused: %s", short(exc))
+                    kind = "next_model"
                 if kind == "fatal":
                     raise FatalAIError(gemini_fatal_message(exc)) from exc
                 if kind in {"wait", "server"} and waits < self.max_waits:
@@ -223,6 +268,12 @@ class GeminiBackend:
                     self.models.pop(0)
                     return None
                 raise
+
+    def _record(self, model: str, paid: bool, response) -> None:
+        used = getattr(response, "usage_metadata", None)
+        count = lambda name: getattr(used, name, None) or 0
+        ai_costs.record(self.work, model, paid, count("prompt_token_count"), count("cached_content_token_count"),
+                        count("candidates_token_count") + count("thoughts_token_count"))
 
     def _pace(self) -> None:
         wait = self._last_call + self.gap - time.monotonic()
@@ -266,7 +317,7 @@ def classify_gemini_error(exc) -> str:
         return "fatal"
     if code == 400 and ("location is not supported" in low or "billing" in low):
         return "fatal"
-    if code == 404:
+    if code in (402, 404):   # 402: the paid key has no credit left
         return "next_model"
     if code == 429:
         if "perday" in low.replace(" ", "") or "per day" in low or "limit: 0" in low:
@@ -313,8 +364,8 @@ def key_from_paste(raw: str) -> tuple[str, str]:
                 "press Cmd+V.")
 
 
-def set_key() -> int:
-    """Ask for the Gemini key until one works, and save it in .env. Same return codes as check()."""
+def set_key(name: str = "GEMINI_API_KEY") -> int:
+    """Ask for a Gemini key until one works, and save it in .env. Same return codes as check()."""
     from getpass import getpass
     from pathlib import Path
 
@@ -328,18 +379,23 @@ def set_key() -> int:
         print(message)
         if not key:
             continue
+        other = "GEMINI_API_KEY" if name == PAID_KEY_NAME else PAID_KEY_NAME
         lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
-        lines = [l for l in lines if not l.startswith("GEMINI_API_KEY=")]
-        env.write_text("\n".join([f"GEMINI_API_KEY={key}", *lines]) + "\n", encoding="utf-8")
+        if f"{other}={key}" in lines:
+            print("That is the same key as your other one. The paid key must come from a second Google project with "
+                  "billing, so that the first one stays free.")
+            continue
+        lines = [l for l in lines if not l.startswith(f"{name}=")]
+        env.write_text("\n".join([f"{name}={key}", *lines]) + "\n", encoding="utf-8")
         env.chmod(0o600)
-        os.environ["GEMINI_API_KEY"] = key
-        code = check()
+        os.environ[name] = key
+        code = check(name)
         if code != 1:
             return code
     return 1
 
 
-def check() -> int:
+def check(name: str = "GEMINI_API_KEY") -> int:
     """Is the AI key usable? 0 = yes, 1 = the key is missing or wrong, 2 = couldn't tell (e.g. no network)."""
     import json
     from pathlib import Path
@@ -353,8 +409,11 @@ def check() -> int:
         print("Using Claude; the Gemini key isn't needed.")
         return 0
     try:
-        backend = GeminiBackend([cfg["gemini_model"]])
-        backend.client.models.get(model=cfg["gemini_model"])
+        if name == PAID_KEY_NAME:
+            from google import genai
+            genai.Client(api_key=clean_key(name)).models.get(model=cfg["gemini_paid_model"])
+        else:
+            GeminiBackend([cfg["gemini_model"]]).client.models.get(model=cfg["gemini_model"])
     except FatalAIError as exc:
         print(exc)
         return 1
@@ -365,11 +424,15 @@ def check() -> int:
         print(f"Couldn't check the Gemini key: {short(exc)}")
         return 2
     print("Gemini key: OK")
+    if name == PAID_KEY_NAME:
+        print(f"The agent uses it when the free limits run out, up to ${float(cfg['monthly_budget_usd']):.2f} a month.")
     return 0
 
 
 if __name__ == "__main__":
     import sys
 
-    # python llm.py: check the key. python llm.py --set-key: replace it.
+    # python llm.py: check the key. --set-key: replace it. --set-paid-key: add or replace the paid one.
+    if "--set-paid-key" in sys.argv:
+        raise SystemExit(set_key(PAID_KEY_NAME))
     raise SystemExit(set_key() if "--set-key" in sys.argv else check())

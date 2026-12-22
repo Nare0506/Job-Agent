@@ -31,6 +31,7 @@ import asyncio
 import csv
 import json
 import logging
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -41,6 +42,7 @@ from pathlib import Path
 import anthropic
 from dotenv import load_dotenv
 
+import ai_costs
 import sites
 from browser_profile import free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
@@ -306,9 +308,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
 
     # The agent pauses for your terminal approval before Submit (unless --auto).
     provider, model = browser_model(config)
+    ai_costs.current_job = f"{job.company} - {job.title}"
     status, notes = await apply_to_job(
         job, profile, resume_pdf, cover_pdf, cover_text,
-        model=model, max_steps=config["applier"].get("max_steps", 60),
+        model=model, max_steps=config["applier"].get("max_steps", 90),
+        monthly_budget=float(ai_config(config)["monthly_budget_usd"]),
+        max_minutes=float(config["applier"].get("max_minutes", 50)),
         master_resume=config["_master_resume"],
         answer_model=config["applier"].get("answer_model") or "claude-opus-5-5",
         auto=args.auto,
@@ -321,7 +326,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     if status == "ERROR" and quota_used_up(notes):
         # The free AI quota ran out mid-application: nothing was submitted, so try this job again next run.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
-        raise FatalAIError("The Gemini free tier's limit was reached while filling in an application. The run "
+        raise FatalAIError("The Gemini free tier's limit (and the paid key's, if you have one) was reached while "
+                           "filling in an application. The run "
                            "stopped; that job and the rest are tried again on the next run.")
     if status == "ERROR" and ai_busy(notes):
         # Every model stayed overloaded. Nothing was submitted: keep the job and its PDFs for the next run.
@@ -339,6 +345,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         notes += " | Tried again on the next run."
     else:
         forget_pending(job)
+        if status == "ERROR":   # the second time: leave it for --finish instead of trying forever
+            status = "NOT_SUBMITTED"
     if status in FINISH_STATUSES and resume_pdf.parent != OUTPUT_DIR:
         (resume_pdf.parent / DETAILS_FILE).write_text(
             json.dumps({"job": asdict(job), "cover_letter": cover_text}, indent=2), encoding="utf-8")
@@ -417,6 +425,7 @@ async def run(args: argparse.Namespace) -> int:
             print(f"\n[{i}/{len(jobs)}] {job.title} @ {job.company} ({job.location}) - from {sites.site_name(sites.site_key(job.url, job.site))}")
 
             # 2. Score
+            ai_costs.current_job = f"{job.company} - {job.title}"
             try:
                 fit = tailor.score_job(job)
             except Exception as exc:
@@ -561,6 +570,19 @@ def report(days: int = 7) -> None:
         day = (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
         print(f"   {day}   {per_day[day]:>9}  {needs[day]:>9}")
     print(f"   Total submitted, all time: {sum(per_day.values())}")
+    try:
+        from scheduler import unfinished_slots
+        cut_off = unfinished_slots()
+    except ImportError:   # Windows has no fcntl, and no schedule either
+        cut_off = []
+    for line in cut_off:
+        print(f"\n{line}")
+    try:
+        budget = float(ai_config(load_json("config.json"))["monthly_budget_usd"])
+    except Exception:
+        budget = 0.0
+    if use := ai_costs.summary(budget, bool(os.environ.get("GEMINI_PAID_API_KEY"))):
+        print("\n" + "\n".join(use))
     if RUNS_PATH.exists():
         with RUNS_PATH.open(newline="", encoding="utf-8") as f:
             runs = list(csv.DictReader(f))[-10:]
@@ -594,11 +616,11 @@ def main() -> None:
         args.dry_run = True
     if args.finish and (args.auto or args.dry_run):
         parser.error("--finish needs you at the keyboard: don't combine it with --auto, --dry-run or --tailor-only")
+    load_dotenv(BASE_DIR / ".env")
     if args.report:
         report()
         return
 
-    load_dotenv(BASE_DIR / ".env")
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",

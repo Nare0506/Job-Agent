@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import make_job
+
 import applier
 from applier import RETRY_BROWSER, ApplicationOutcome, _build_tools, _task_prompt, apply_to_job
 
@@ -116,12 +118,13 @@ def fake_agent(outcome, approve=None, crash=False, status="completed"):
             self.tools = {t.name: t.function for t in tools.functions}
             assert output_model_schema is ApplicationOutcome and judge is False
 
-        async def run(self, max_steps):
+        async def run(self, max_steps, timeout):
+            FakeAgent.timeout = timeout
             if crash:
                 raise RuntimeError("CDP disconnected")
             if approve is not None:
                 self.tools["request_submit_approval"]("summary")
-            return SimpleNamespace(structured_output=outcome, status=status, error=None)
+            return SimpleNamespace(structured_output=outcome, status=status, error=None, steps=12, duration_s=300.0)
 
     return FakeAgent
 
@@ -132,7 +135,7 @@ def run_apply(monkeypatch, job, profile, tmp_path):
     FakeBrowser.fail_start = False
     monkeypatch.setattr(applier, "Browser", FakeBrowser)
     monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model, provider="anthropic"))
-    monkeypatch.setattr(applier, "PatientChatGoogle", lambda models: SimpleNamespace(model=models[0], provider="google", models=models))
+    monkeypatch.setattr(applier, "PatientChatGoogle", lambda models, budget=0: SimpleNamespace(model=models[0], provider="google", models=models))
     monkeypatch.setattr(applier, "AnswerDesk", lambda *a, **k: FakeDesk())
     monkeypatch.setattr(applier, "free_profile", lambda: None)
     monkeypatch.setattr(applier, "browser_executable", lambda: "/usr/bin/chrome")
@@ -151,7 +154,7 @@ def outcome(status, notes="ok"):
 
 
 def test_submitted_after_approval(run_apply):
-    assert run_apply(fake_agent(outcome("submitted"), approve=True)) == ("SUBMITTED", "ok")
+    assert run_apply(fake_agent(outcome("submitted"), approve=True)) == ("SUBMITTED", "ok (12 steps, 5 min)")
     b = FakeBrowser.instances[0]
     assert b.kwargs["headless"] is False and b.kwargs["executable_path"] == "/usr/bin/chrome"
     assert b.killed is False  # interactive: the window stays open for you
@@ -232,3 +235,20 @@ def test_unattended_run_that_forgot_to_ask_is_still_submitted(run_apply):
 
 def test_closed_job_is_not_something_you_must_do(run_apply):
     assert run_apply(fake_agent(outcome("job_closed", "expired"), approve=None), auto=True)[0] == "JOB_CLOSED"
+
+
+def test_unattended_run_out_of_steps_is_an_error_to_retry_with_its_cost(run_apply):
+    agent = fake_agent(outcome("not_submitted", "Reached step 1 of 2"), approve=None)
+    status, notes = run_apply(agent, auto=True)
+    assert status == "ERROR" and "Reached step 1 of 2 (12 steps, 5 min)" in notes
+    assert agent.timeout == 50 * 60
+    assert run_apply(agent)[0] == "NOT_SUBMITTED"   # with you there, it is your decision
+
+
+def test_dice_jobs_start_at_the_application_form(profile, tmp_path):
+    from applier import _task_prompt
+    dice = make_job(url="https://www.dice.com/job-detail/b693c5c1-4035-44be-8ed2-a22b83686155",
+                    apply_url="https://www.dice.com/job-detail/b693c5c1-4035-44be-8ed2-a22b83686155")
+    prompt = lambda job: _task_prompt(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "letter", True)
+    assert "https://www.dice.com/job-applications/b693c5c1-4035-44be-8ed2-a22b83686155/wizard" in prompt(dice)
+    assert "About Dice" not in prompt(make_job(url="https://indeed.com/1", apply_url="https://acme.com/1"))

@@ -5,6 +5,7 @@ import os
 import pytest
 from google.genai import errors
 
+import ai_costs
 import llm
 import main
 from llm import FatalAIError, GeminiBackend, ai_config, classify_gemini_error, make_backend, retry_delay
@@ -271,6 +272,71 @@ def test_set_key_retries_until_the_key_works_and_keeps_other_settings(sandbox, m
     monkeypatch.setenv("GEMINI_API_KEY", "")
     typed = iter(["not a key", GOOD_KEY])
     monkeypatch.setattr("getpass.getpass", lambda prompt: next(typed))
-    monkeypatch.setattr(llm, "check", lambda: 0)
+    monkeypatch.setattr(llm, "check", lambda name="GEMINI_API_KEY": 0)
     assert llm.set_key() == 0
     assert env.read_text(encoding="utf-8") == f"GEMINI_API_KEY={GOOD_KEY}\nEMAIL_TO=a@b.c\n"
+
+
+# ---- the paid key --------------------------------------------------------------------
+@pytest.fixture
+def two_keys(monkeypatch):
+    from google import genai
+
+    clients = {"free-key": FakeGemini(), "paid-key": FakeGemini()}
+    monkeypatch.setenv("GEMINI_API_KEY", "free-key")
+    monkeypatch.setenv("GEMINI_PAID_API_KEY", "paid-key")
+    monkeypatch.setattr(genai, "Client", lambda api_key: clients[api_key])
+    return clients["free-key"], clients["paid-key"]
+
+
+def billed(input_tokens):
+    reply = FakeResponse(parsed=SCORE)
+    reply.usage_metadata = type("U", (), {"prompt_token_count": input_tokens, "cached_content_token_count": 0,
+                                          "candidates_token_count": 100, "thoughts_token_count": 100})()
+    return reply
+
+
+def test_paid_key_is_only_offered_when_it_is_set_and_has_a_budget(monkeypatch):
+    assert llm.paid_models({}) == []
+    monkeypatch.setenv("GEMINI_PAID_API_KEY", "paid-key")
+    assert llm.paid_models({}) == ["paid:gemini-3.5-flash-lite"] == llm.browser_models({})[-1:]
+    assert llm.paid_models({"ai": {"monthly_budget_usd": 0}}) == []
+
+
+def test_paid_key_takes_over_after_the_free_limits_and_stops_at_the_budget(two_keys):
+    free, paid = two_keys
+    b = GeminiBackend(["m1", "paid:gemini-3.5-flash-lite"], seconds_between_calls=0, budget=0.05)
+    free.queue = [billed(1000), quota_error("Day")]
+    paid.queue = [billed(100_000), billed(100_000)]   # about 3 cents each
+    for _ in range(3):
+        assert ask(b) == SCORE
+    assert len(free.calls) == 2 and [c["model"] for c in paid.calls] == ["gemini-3.5-flash-lite"] * 2
+    assert ai_costs.spent_this_month() == pytest.approx(0.061)
+    with pytest.raises(FatalAIError, match=r"month's limit \(\$0.05\)"):
+        ask(b)
+    assert len(paid.calls) == 2
+
+
+def test_refused_paid_key_does_not_look_like_a_bad_free_key(two_keys):
+    free, paid = two_keys
+    free.queue = [quota_error("Day")]
+    paid.queue = [errors.ClientError(402, {"error": {"code": 402, "message": "no credit"}})]
+    with pytest.raises(FatalAIError, match="paid key can't be used"):
+        ask(GeminiBackend(["m1", "paid:m"], seconds_between_calls=0, budget=5))
+
+
+def test_prices_double_for_flash_in_2027():
+    from datetime import date
+    before, after = (ai_costs.cost("gemini-3.8-flash", 1_000_000, 0, 0, d) for d in (date(2026, 12, 31), date(2027, 1, 1)))
+    assert (before, after) == (0.75, 1.5)
+    assert ai_costs.cost("gemini-3.5-flash-lite", 1_000_000, 1_000_000, 0) == pytest.approx(0.03)
+
+
+def test_report_shows_spending_and_the_average_application():
+    for job in ("Acme - SRE", "Beta - DevOps"):
+        ai_costs.current_job = job
+        for _ in range(10):
+            ai_costs.record("applying", "gemini-3.5-flash-lite", job.startswith("Beta"), 20_000, 0, 400)
+    text = "\n".join(ai_costs.summary(10, True))
+    assert "Paid key: $0.07 of your $10.00 limit" in text and "10 free, 10 paid" in text
+    assert "10 requests, 204,000 tokens; about $0.07" in text

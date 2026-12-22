@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -138,6 +139,25 @@ def _build_tools(state: dict, desk: AnswerDesk, auto: bool) -> Tools:
     return tools
 
 
+# How Dice's own application form works, so that the agent doesn't spend its steps finding out.
+_DICE_ID = re.compile(r"dice\.com/job-detail/([0-9a-f-]{36})", re.I)
+
+
+def _site_notes(job: Job) -> str:
+    match = _DICE_ID.search(job.apply_url) or _DICE_ID.search(job.url)
+    if not match:
+        return ""
+    return f"""
+About Dice:
+- Go straight to the application form: https://www.dice.com/job-applications/{match.group(1)}/wizard
+  (it is what the job page's Apply button opens). If it sends you to a login page, finish with
+  'login_required'. If it sends you to the company's own site, apply there.
+- The form is short, often 2 steps: resume and cover letter (then Next), and a review page with Submit.
+  Some jobs add a page of questions.
+- Dice may preselect an older resume. Replace it with the resume PDF above and check that its file name shows.
+"""
+
+
 def _task_prompt(job: Job, profile: dict, resume_pdf: Path, cover_letter_pdf: Path, cover_letter_text: str,
                  auto: bool = False) -> str:
     if auto:
@@ -171,7 +191,7 @@ Candidate profile (the source of every fact you enter):
 <candidate_profile>
 {json.dumps(profile, indent=2)}
 </candidate_profile>
-
+{_site_notes(job)}
 Steps:
 1. Open the application URL. If it is a job-board listing, click the "Apply" / "Apply on company site" button.
 2. Fill every standard field from the candidate profile: name, email, phone, LinkedIn, location,
@@ -180,6 +200,9 @@ Steps:
 3. Upload the resume PDF to the resume field; upload the cover letter PDF if there is a cover letter field.
    Prefer typing fields manually over "autofill from resume" features.
 4. Walk through all pages of a multi-step form, clicking Next/Continue, but NEVER the final Submit.
+
+Work in few steps: you have a limited number. Fill all the fields you can see in one go, and look at
+the page again only after it changed.
 
 Hard rules:
 - NEVER click the final Submit / Send / Apply-now-final button until request_submit_approval has
@@ -225,6 +248,8 @@ async def apply_to_job(
     answer_backend=None,
     headless: bool = False,
     fallback_models: list[str] | None = None,
+    max_minutes: float = 50,
+    monthly_budget: float = 0.0,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
@@ -261,7 +286,7 @@ async def apply_to_job(
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
-        llm=PatientChatGoogle([model, *(fallback_models or [])]) if provider == "gemini" else ChatAnthropic(model),
+        llm=PatientChatGoogle([model, *(fallback_models or [])], monthly_budget) if provider == "gemini" else ChatAnthropic(model),
         browser=browser,
         tools=_build_tools(state, desk, auto),
         output_model_schema=ApplicationOutcome,
@@ -269,7 +294,10 @@ async def apply_to_job(
     )
 
     try:
-        result = await agent.run(max_steps=max_steps)
+        # browser-use stops after 28 minutes by default, which a small server can need for one form.
+        # With you at the keyboard, the time also covers your logins and your review.
+        timeout = max_minutes * 60 * (1 if auto else 4)
+        result = await agent.run(max_steps=max_steps, timeout=timeout)
     except Exception as exc:
         logger.exception("Browser agent crashed")
         return _stopped_early(state, f"Agent crashed: {exc}")
@@ -280,9 +308,11 @@ async def apply_to_job(
             except Exception:
                 pass
 
+    used = f"{result.steps} steps, {result.duration_s / 60:.0f} min"
     outcome = result.structured_output
     if outcome is None:
-        return _stopped_early(state, f"Agent did not finish (status={result.status}, error={result.error})")
+        return _stopped_early(state, f"Agent did not finish (status={result.status}, error={result.error}, {used})")
+    outcome.notes = f"{outcome.notes} ({used})"
 
     status = outcome.status.upper()
     if outcome.notes.strip().upper().startswith("ALREADY_APPLIED") and status != "SUBMITTED":
@@ -290,6 +320,9 @@ async def apply_to_job(
     if auto and status == "SUBMITTED" and not state["approval_requested"]:
         # Unattended runs approve every application, so forgetting to ask changes nothing.
         return "SUBMITTED", outcome.notes
+    if auto and status == "NOT_SUBMITTED" and not state["approval_requested"]:
+        # Nobody declined it: the agent gave up or ran out of steps or time before Submit.
+        return "ERROR", f"Stopped before Submit: {outcome.notes}"
     # Reconcile what the model says with what the human actually decided.
     if status == "SUBMITTED" and not state["approved"]:
         logger.error("Agent reported a submission without human approval!")
