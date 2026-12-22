@@ -197,6 +197,7 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
             seen.add(job.identity)
         jobs.append(job)
 
+    unrelated: set[str] = set()
     sites = search_cfg.get("sites", ["linkedin", "indeed"])
     jobspy_sites = [s for s in sites if s != "dice"]   # jobspy doesn't cover Dice; dice.py does
 
@@ -230,8 +231,14 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
                 continue
 
             for _, row in df.iterrows():
+                # The Dice rules about titles and companies, so that no AI request goes to an unrelated job.
+                if dice.excluded({"title": row.get("title"), "companyName": row.get("company")}, dice_cfg or {}):
+                    unrelated.add(_clean(row.get("job_url")))
+                    continue
                 add(row)
 
+    if unrelated:
+        logger.info("Left out %d job(s) by title or company (config.json \"dice\" rules)", len(unrelated))
     LAST_STATS["duplicates"] = duplicates
     logger.info("Found %d new jobs with descriptions (%d skipped: already handled in an earlier run)",
                 len(jobs), duplicates)

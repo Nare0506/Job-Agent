@@ -249,6 +249,7 @@ async def apply_to_job(
     headless: bool = False,
     fallback_models: list[str] | None = None,
     max_minutes: float = 50,
+    monthly_budget: float = 0.0,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
@@ -285,7 +286,7 @@ async def apply_to_job(
 
     agent = Agent(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
-        llm=PatientChatGoogle([model, *(fallback_models or [])]) if provider == "gemini" else ChatAnthropic(model),
+        llm=PatientChatGoogle([model, *(fallback_models or [])], monthly_budget) if provider == "gemini" else ChatAnthropic(model),
         browser=browser,
         tools=_build_tools(state, desk, auto),
         output_model_schema=ApplicationOutcome,

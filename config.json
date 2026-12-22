@@ -50,6 +50,8 @@
     "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
     "gemini_browser_model": "gemini-3.6-flash",
     "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "gemini_paid_model": "gemini-3.5-flash-lite",
+    "monthly_budget_usd": 10,
     "claude_model": "claude-opus-5-5",
     "seconds_between_calls": 6
   },

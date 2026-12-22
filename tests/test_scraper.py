@@ -124,3 +124,11 @@ def test_fetch_jobs_keeps_going_when_one_search_fails(sandbox, monkeypatch):
 
     monkeypatch.setattr(scraper, "scrape_jobs", fake)
     assert [j.url for j in fetch_jobs(cfg, sandbox / "applications_log.csv")] == ["https://indeed.com/b"]
+
+
+def test_unrelated_titles_from_every_board_are_left_out_before_scoring(sandbox, monkeypatch):
+    rows = [dict(row("https://indeed.com/1"), title="Senior DevOps Engineer"),
+            dict(row("https://indeed.com/2"), title="Sales Manager", company="Other")]
+    monkeypatch.setattr(scraper, "scrape_jobs", lambda **kw: pd.DataFrame(rows))
+    jobs = fetch_jobs(SEARCH, sandbox / "applications_log.csv", {"title_must_contain": ["devops"]})
+    assert [j.title for j in jobs] == ["Senior DevOps Engineer"]

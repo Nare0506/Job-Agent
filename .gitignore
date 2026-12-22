@@ -30,6 +30,7 @@ applications_log.tmp
 saved_answers.json
 answers_log.csv
 runs_log.csv
+ai_usage.csv
 schedule_state.json
 schedule.lock
 logs/

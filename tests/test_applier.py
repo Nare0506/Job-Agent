@@ -135,7 +135,7 @@ def run_apply(monkeypatch, job, profile, tmp_path):
     FakeBrowser.fail_start = False
     monkeypatch.setattr(applier, "Browser", FakeBrowser)
     monkeypatch.setattr(applier, "ChatAnthropic", lambda model: SimpleNamespace(model=model, provider="anthropic"))
-    monkeypatch.setattr(applier, "PatientChatGoogle", lambda models: SimpleNamespace(model=models[0], provider="google", models=models))
+    monkeypatch.setattr(applier, "PatientChatGoogle", lambda models, budget=0: SimpleNamespace(model=models[0], provider="google", models=models))
     monkeypatch.setattr(applier, "AnswerDesk", lambda *a, **k: FakeDesk())
     monkeypatch.setattr(applier, "free_profile", lambda: None)
     monkeypatch.setattr(applier, "browser_executable", lambda: "/usr/bin/chrome")

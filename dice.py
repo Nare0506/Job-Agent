@@ -162,7 +162,7 @@ def settings(search_cfg: dict, dice_cfg: dict | None) -> dict:
     return cfg
 
 
-def _excluded(row: dict, cfg: dict) -> bool:
+def excluded(row: dict, cfg: dict) -> bool:
     title = str(row.get("title") or "").lower()
     company = str(row.get("companyName") or "").lower()
     wanted = cfg.get("title_must_contain") or []
@@ -237,7 +237,7 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
                 row = {**row, **{k: html.unescape(row.get(k) or "") for k in ("title", "companyName")}}
                 guid = row.get("guid") or ""
                 url = row.get("detailsPageUrl") or (f"https://www.dice.com/job-detail/{guid}" if guid else "")
-                if not url or _excluded(row, cfg):
+                if not url or excluded(row, cfg):
                     continue
                 yield {"title": row.get("title"), "company": row.get("companyName"), "location": _location(row),
                        "job_url": url.split("?")[0], "job_url_direct": None, "site": "dice",
