@@ -101,6 +101,21 @@ RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER"}
 
 # How the log's note starts for a job left out whatever its score.
 JUNIOR_NOTE = "Entry-level or low-paid"
+LOW_PAY_YEAR, LOW_PAY_HOUR = 80_000, 40
+_JUNIOR_TITLE = re.compile(r"\b(?:junior|jr|entry[- ]level|intern|internship|trainee|new grad(?:uate)?)\b", re.I)
+_JUNIOR_TEXT = re.compile(r"\b(?:this is an? |an? )?entry[- ]level (?:position|role|job|opportunity)\b|\b0\s*(?:-|–|to)\s*[12]\+? years", re.I)
+_AMOUNT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(k\b)?", re.I)
+
+
+def junior_reason(job) -> str:
+    """Why a job is entry-level or low-paid by its title, text or the "Pay:" line that Dice jobs start with ("" if it isn't)."""
+    if m := _JUNIOR_TITLE.search(job.title) or _JUNIOR_TEXT.search(job.description):
+        return f'it says "{m.group(0).strip()}"'
+    if pay := re.search(r"^Pay: (.+)$", job.description, re.M):
+        top = max((float(n.replace(",", "")) * (1000 if k else 1) for n, k in _AMOUNT.findall(pay.group(1))), default=0)
+        if 10 <= top <= LOW_PAY_HOUR or 10_000 <= top <= LOW_PAY_YEAR:
+            return f"it pays {pay.group(1).strip()}"
+    return ""
 
 
 def load_processed(log_path: Path, dice_min_score: int | None = None) -> tuple[set[str], set[str]]:

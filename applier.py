@@ -273,7 +273,7 @@ async def _apply(
     job: Job,
     profile: dict,
     resume_pdf: Path,
-    cover_letter_pdf: Path,
+    cover_letter_pdf: Path | None,
     cover_letter_text: str,
     model: str = "claude-opus-5-5",
     max_steps: int = 60,
@@ -287,11 +287,13 @@ async def _apply(
     max_minutes: float = 50,
     monthly_budget: float = 0.0,
     use_dice_form: bool = True,
+    form_only: bool = False,
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
     SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, JOB_CLOSED, ERROR, APPROVED_UNCONFIRMED,
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
+    form_only: only the Dice script, never the browser agent; FORM_NOT_KNOWN if the script can't do it.
     """
     state = {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
     desk = AnswerDesk(job, profile, master_resume, answer_model or model, backend=answer_backend)
@@ -325,9 +327,13 @@ async def _apply(
         if state["approval_requested"]:   # never let the agent send what may already be sent
             state["approved"] = True
             return _stopped_early(state, "The Dice form stopped without a result.")
+        if form_only:
+            return "FORM_NOT_KNOWN", "Nothing was sent. The form needs the browser agent (see logs/dice_form.log)."
         busy = free_profile()   # the agent needs the profile, so the form's browser must be gone
         if busy:
             return RETRY_BROWSER, busy
+    if form_only:
+        return "FORM_NOT_KNOWN", "Nothing was sent. This job has no Dice form."
     browser = None
     try:
         browser = Browser(

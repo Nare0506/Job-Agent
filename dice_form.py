@@ -32,6 +32,7 @@ _JOB_ID = re.compile(r"dice\.com/job-detail/([0-9a-f-]{36})", re.I)
 
 DONE = re.compile(r"application (?:has been |was |is )?(?:successfully )?(?:submitted|sent|received)|"
                   r"thank(?:s| you) for (?:applying|your application)|successfully applied", re.I)
+SENT_URL = re.compile(r"/job-applications/[^?#]*/(?:success|submitted|confirmation|complete)\b", re.I)
 ALREADY = re.compile(r"you(?:'ve|’ve| have)? already applied|already applied (?:to|for) this|you applied (?:on|to)\b", re.I)
 CLOSED = re.compile(r"no longer (?:accepting|available|active)|job (?:has )?(?:expired|been closed|is closed)|position (?:has been )?filled", re.I)
 SUBMIT = re.compile(r"^\s*submit(?: (?:my |your )?application)?\s*$", re.I)
@@ -253,7 +254,7 @@ async def _describe(page, reason: str, passed: list[str] = ()) -> None:
         logger.debug("Could not describe the form: %s", exc)
 
 
-async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callable[[str, str, str], str],
+async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path | None, answer: Callable[[str, str, str], str],
                approve: Callable[[str], bool]) -> tuple[str, str] | None:
     """Fill in and submit one form. Returns (status, notes), or None when the browser agent should do it."""
     clicked = False
@@ -261,7 +262,8 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
     page.set_default_timeout(WAIT_MS)
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=120_000)
-        resume_added = resume_opened = cover_added = cover_opened = cover_failed = False
+        resume_added = resume_opened = cover_added = cover_opened = False
+        cover_failed = cover_pdf is None   # no cover letter to add
         for _ in range(MAX_PAGES):
             await _settle(page)
             text = await _text(page)
@@ -328,7 +330,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
             while time.monotonic() < end:
                 await page.wait_for_timeout(1000)
                 try:
-                    if DONE.search(await _text(page)):
+                    if DONE.search(await _text(page)) or SENT_URL.search(page.url):
                         return "SUBMITTED", f"Dice confirmed the application ({note})"
                 except Exception:   # the page is changing
                     continue
@@ -372,7 +374,7 @@ async def _changed(page, before: str) -> bool:
     return False
 
 
-async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path, answer, approve, profile: Path, executable: str,
+async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path | None, answer, approve, profile: Path, executable: str,
                         headless: bool) -> tuple[str, str] | None:
     """Open the saved browser profile and walk through the job's Dice form."""
     url = form_url(job)

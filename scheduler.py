@@ -183,7 +183,7 @@ def _run_main(args: list[str], log_file: Path) -> tuple[int, str]:
             return proc.returncode, status
 
 
-def run_slot(label: str, key: str | None = None) -> int:
+def run_slot(label: str, key: str | None = None, args: list[str] | None = None) -> int:
     """Run main.py (--auto, or --tailor-only --email) once, holding a lock so two runs never overlap."""
     LOG_DIR.mkdir(exist_ok=True)
     with LOCK_PATH.open("w") as lock:
@@ -201,7 +201,7 @@ def run_slot(label: str, key: str | None = None) -> int:
             _save_state(state)
         log_file = LOG_DIR / f"run_{datetime.now().strftime('%Y-%m-%d_%H%M')}.log"
         print(f"Starting the {label} run. Output: {log_file}")
-        code, status = _run_main(main_args(label), log_file)
+        code, status = _run_main(args or main_args(label), log_file)
         if key:
             state = _load_state()
             state[key] = {**state.get(key, {}), "finished": datetime.now().isoformat(timespec="seconds"),
@@ -209,6 +209,16 @@ def run_slot(label: str, key: str | None = None) -> int:
                           "log": log_file.name}
             _save_state(state)
         return code
+
+
+def run_once_at(when: str) -> int:
+    """Wait until HH:MM on this computer's clock (or start at once if that has passed today), then run
+    `main.py --same-resume` one time. It holds the same lock as the scheduled runs."""
+    start = datetime.combine(datetime.now().date(), datetime.strptime(when, "%H:%M").time())
+    print(f"Waiting until {start:%Y-%m-%d %H:%M}.", flush=True)
+    while (left := (start - datetime.now()).total_seconds()) > 0:
+        time.sleep(min(left, 30))
+    return run_slot(f"one-time {when}", args=["--same-resume", "--label", f"one-time {when}"])
 
 
 def tick() -> int:
@@ -297,7 +307,9 @@ def status() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Daily unattended runs of the job agent")
-    parser.add_argument("action", choices=["install", "uninstall", "status", "tick", "run-now"])
+    parser.add_argument("action", choices=["install", "uninstall", "status", "tick", "run-now", "same-resume"])
+    parser.add_argument("--at", default="", metavar="HH:MM",
+                        help="same-resume: wait until this time on this computer's clock")
     args = parser.parse_args()
     os.chdir(BASE_DIR)
     if args.action == "install":
@@ -308,6 +320,8 @@ def main() -> None:
         status()
     elif args.action == "tick":
         raise SystemExit(tick())
+    elif args.action == "same-resume":
+        raise SystemExit(run_once_at(args.at or datetime.now().strftime("%H:%M")))
     else:
         raise SystemExit(run_slot("manual"))
 

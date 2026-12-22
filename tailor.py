@@ -137,6 +137,33 @@ def parse_master_roles(master_text: str) -> list[MasterRole]:
     return [r for r in roles if any(g.bullets for g in r.groups)]
 
 
+def master_application(master_text: str) -> TailoredApplication:
+    """The master resume as it is, ready for render_resume_pdf: nothing is tailored and no AI is asked."""
+    sections: dict[str, list[str]] = {}
+    name = ""
+    for line in (l.strip() for l in master_text.splitlines()):
+        if _SECTION.match(line) and len(line) > 3:
+            name = line.removeprefix("PROFESSIONAL ").removeprefix("WORK ").removeprefix("TECHNICAL ")
+            sections.setdefault(name, [])
+        elif line and name:
+            sections[name].append(line.lstrip("-\u2022* ").strip())
+    roles = parse_master_roles(master_text)
+    known = {"SUMMARY", "SKILLS", "EXPERIENCE", "EDUCATION", "CERTIFICATIONS", "PROJECTS"}
+    if not roles or not sections.get("SUMMARY"):
+        raise ValueError("The SUMMARY or EXPERIENCE section of the master resume could not be read")
+    # The first all-caps line can be your name; any other section would be lost without a word.
+    if lost := [s for s, lines in sections.items() if s not in known and lines and s != next(iter(sections))]:
+        raise ValueError(f"Sections of the master resume that would be left out: {', '.join(lost)}")
+    skills = [line.partition(":") for line in sections.get("SKILLS", [])]
+    return TailoredApplication(
+        summary=" ".join(sections["SUMMARY"]),
+        skills=[SkillGroup(category=c.strip(), items=[i.strip()]) if i.strip() else SkillGroup(category="Skills", items=[c.strip()])
+                for c, _, i in skills],
+        experience=[RoleRewrite(role_id=n, header="\n".join(r.header), groups=r.groups) for n, r in enumerate(roles)],
+        education=sections.get("EDUCATION", []), projects=sections.get("PROJECTS", []),
+        certifications=sections.get("CERTIFICATIONS", []), cover_letter="")
+
+
 def _roles_block(roles: list[MasterRole]) -> str:
     out = []
     for n, r in enumerate(roles):

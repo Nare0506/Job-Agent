@@ -1,3 +1,5 @@
+import re
+from pathlib import Path
 import pytest
 
 import tailor
@@ -222,3 +224,13 @@ def test_resume_is_revised_until_it_reaches_the_target(master_resume, job, check
 def test_failed_check_does_not_lose_the_resume(master_resume, job):
     best, result = Tailor(master_resume, backend=Replies([])).tailor_to_target(job, "Jane Doe")
     assert best.summary == "version 1" and result is None
+
+
+def test_master_resume_is_sent_whole(tmp_path, profile):
+    text = (Path(__file__).resolve().parents[1] / "master_resume.example.txt").read_text(encoding="utf-8")
+    app = tailor.master_application(text)
+    assert tailor.render_resume_pdf(app, profile, tmp_path / "r.pdf").stat().st_size > 1000
+    sent = set(re.findall(r"\w+", app.model_dump_json().replace("\\n", " ").lower()))
+    assert set(re.findall(r"\w+", text[text.upper().index("SUMMARY"):].lower())) - sent <= {"professional", "work"}
+    with pytest.raises(ValueError, match="PATENTS"):   # never leave a section out without a word
+        tailor.master_application(text + "\n\nPATENTS\n- A patent\n")

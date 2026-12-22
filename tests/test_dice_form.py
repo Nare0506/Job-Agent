@@ -55,7 +55,7 @@ def walk(tmp_path, monkeypatch):
         asked.append((question, options))
         return replies.get(question, "NO ANSWER (x)")
 
-    def go(html, approve=True, url=URL):
+    def go(html, approve=True, url=URL, cover=cover):
         async def run():
             async with playwright.async_playwright() as p:
                 try:
@@ -152,6 +152,12 @@ def test_slow_resume_step_is_waited_for(walk):
 const step = go; go = n => { step(n); if (n === 1) setTimeout(() => { const f = document.getElementById('f'); f.type = 'file'; }, 700); };""")
     result, state = walk(html)
     assert result[0] == "SUBMITTED" and state["sent"] == 1
+
+
+def test_without_a_cover_letter_its_step_is_not_opened(walk):
+    steps = (PREFILLED, FILE_STEP.format("Resume", "resume", BUTTON, 3), "", AFTER, DONE)
+    result, state = walk(site(*steps), cover=None)
+    assert result[0] == "SUBMITTED" and "without a cover letter" in result[1] and state["sent"] == 1
 
 
 def test_old_resume_on_the_review_page_is_never_sent(walk):

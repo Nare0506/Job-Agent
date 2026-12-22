@@ -50,7 +50,7 @@ from browser_profile import free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
-from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
+from tailor import (Tailor, load_master_resume, master_application, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
                     safe_filename)
 from terminal import ask
 
@@ -204,7 +204,13 @@ def save_queue(items: list[dict]) -> None:
 def mark_applied(company: str) -> int:
     """You sent an application by hand: note it, so that no run applies to that job again. Returns how many jobs."""
     queue, pending = load_queue(), load_pending()
-    found = {i["job_obj"].key: i for i in [*queue, *pending] if company.strip().lower() in i["job_obj"].company.lower()}
+    found = {i["job_obj"].key: i for i in [*queue, *pending] if company.strip().lower() in f"{i['job_obj'].company} {i['job_obj'].title}".lower()}
+    if not found and LOG_PATH.exists():
+        with LOG_PATH.open(newline="", encoding="utf-8") as f:
+            rows = [r for r in csv.DictReader(f) if company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
+        if rows and rows[-1]["Status"] in SUBMITTED_STATUSES:
+            print(f"Already noted: {rows[-1]['Title']} @ {rows[-1]['Company']} was submitted.")
+            return 1
     if len(found) != 1:
         print(f"{len(found)} waiting jobs match \"{company}\"." + (" Type more of the name." if found else ""))
         for i in found.values():
@@ -463,6 +469,9 @@ class Scorer:
     def score(self, job: Job, label: str):
         """The FitScore of a job worth applying to, or None (then it is logged)."""
         ai_costs.current_job = f"{job.company} - {job.title}"
+        if why := scraper.junior_reason(job):   # no AI request needed
+            log_application(job, "", "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {why}")
+            return None
         print(f"\n{label} {job.title} @ {job.company} ({job.location}) - from {sites.site_name(sites.site_key(job.url, job.site))}")
         try:
             fit = self.tailor.score_job(job)
@@ -523,6 +532,70 @@ async def tailor_and_apply(job: Job, score: int, reasoning: str, tailor: Tailor,
     return await apply_step(job, score, reasoning, resume_pdf, cover_pdf, tailored.cover_letter, args, config, profile)
 
 
+MAX_UNCONFIRMED = 3   # in a row: then something is wrong with Submit, and the other jobs are better kept
+
+
+async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict) -> int:
+    """
+    One unattended run for Dice only that sends the master resume as it is to every matching job. Only the script
+    fills in forms, so the AI is asked nothing but form questions. A form that needs more than the script stays
+    in the queue for the next normal run, which tailors a resume and can use the browser agent.
+    """
+    resume_name, _ = resume_file_names(profile, config)
+    folder = OUTPUT_DIR / safe_filename(datetime.now().strftime("%Y-%m-%d"), "Master Resume")
+    folder.mkdir(parents=True, exist_ok=True)
+    resume_pdf = render_resume_pdf(master_application(config["_master_resume"]), profile, folder / resume_name)
+    print(f"Every job in this run gets the master resume: {resume_pdf}")
+
+    on_dice = lambda job: sites.site_key(job.url, job.site) == "dice"
+    queue = load_queue()
+    known = {i["job_obj"].key for i in queue}
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    fresh = [i["job_obj"] for i in load_pending() if on_dice(i["job_obj"])]
+    names = {j.identity for j in [*(i["job_obj"] for i in queue), *fresh] if j.identity}
+    found = fetch_jobs({**config["search"], "sites": ["dice"]}, LOG_PATH, config.get("dice"))
+    RUN_COUNTS["_new"] = len(found)
+    fresh += [j for j in found if j.identity not in names]
+    queue += [{"job_obj": j, "score": None, "reasoning": "", "added": now} for j in fresh if j.key not in known]
+    save_queue(queue)
+
+    todo = [i for i in queue if on_dice(i["job_obj"])]
+    most, applied, unconfirmed, left = args.max_apps or 100, 0, 0, 0
+    print(f"{len(todo)} Dice job(s) to apply to.")
+    for n, item in enumerate(todo, 1):
+        job = item["job_obj"]
+        if applied >= most:
+            print(f"\nReached max applications for this run ({most}).")
+            break
+        print(f"\n[{n}/{len(todo)}] {job.title} @ {job.company} ({job.location})", flush=True)
+        if why := scraper.junior_reason(job):
+            print(f"   Skipped: {why}")
+            status, notes = "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {why}"
+        else:
+            ai_costs.current_job = f"{job.company} - {job.title}"
+            status, notes = await apply_to_job(
+                job, profile, resume_pdf, None, "", master_resume=config["_master_resume"], auto=True,
+                answer_backend=config["_backend"], headless=bool(config["applier"].get("headless", False)), form_only=True)
+            print(f"   Result: {status} - {notes}", flush=True)
+            if status in {"LOGIN_REQUIRED", RETRY_BROWSER}:   # the same would happen to every other job
+                raise StopRun(f"{notes}\nThe jobs that are left stay in the queue.", code=2)
+            if status == "FORM_NOT_KNOWN":
+                left += 1
+                continue
+            applied += 1
+        log_application(job, item["score"] if item["score"] is not None else "", status,
+                        notes if status == "SKIPPED_LOW_SCORE" else f"Master resume, not tailored | {notes}")
+        forget_pending(job)
+        queue.remove(item)
+        save_queue(queue)
+        unconfirmed = unconfirmed + 1 if status == "APPROVED_UNCONFIRMED" else 0
+        if unconfirmed >= MAX_UNCONFIRMED:
+            raise StopRun(f"Dice did not confirm {unconfirmed} applications in a row, so this run stops. See "
+                          "logs/dice_form.log. The jobs that are left stay in the queue.", code=2)
+    print(f"\nDone. {left} form(s) need the browser agent and wait for the next normal run.")
+    return 0
+
+
 async def run(args: argparse.Namespace) -> int:
     config = load_json("config.json")
     profile = load_json("candidate_profile.json")
@@ -555,6 +628,8 @@ async def run(args: argparse.Namespace) -> int:
                 raise StopRun(busy, code=2)
             if args.finish:
                 return await finish_jobs(args, config, profile, tailor)
+            if args.same_resume:
+                return await run_same_resume(args, config, profile)
 
             if changed := drop_old_resume_work(config["_resume_print"], config["_full_print"]):
                 print(f"Your resume or profile changed: {changed} waiting job(s) get a new score and new PDFs.")
@@ -804,12 +879,17 @@ def main() -> None:
                         help="Go through the jobs that needed you (login, CAPTCHA), with the agent filling in the forms")
     parser.add_argument("--label", default="", help="Name for this run in runs_log.csv, e.g. 04:00")
     parser.add_argument("--report", action="store_true", help="Show how many applications were submitted, then exit")
+    parser.add_argument("--same-resume", action="store_true",
+                        help="One unattended run for Dice only that sends your master resume, not tailored, to every "
+                             "matching job (submits without asking)")
     parser.add_argument("--applied", metavar="COMPANY",
                         help="Note that you submitted a waiting job by hand, so that it isn't sent again, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     if args.tailor_only:
         args.dry_run = True
+    if args.same_resume and (args.finish or args.dry_run):
+        parser.error("--same-resume can't be combined with --finish, --dry-run or --tailor-only")
     if args.finish and (args.auto or args.dry_run):
         parser.error("--finish needs you at the keyboard: don't combine it with --auto, --dry-run or --tailor-only")
     load_dotenv(BASE_DIR / ".env")
@@ -817,8 +897,7 @@ def main() -> None:
         report()
         return
     if args.applied:
-        mark_applied(args.applied)
-        return
+        raise SystemExit(0 if mark_applied(args.applied) else 1)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

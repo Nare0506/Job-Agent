@@ -13,7 +13,7 @@ from tailor import BulletGroup, FitScore, ResumeCheck, RoleRewrite, SkillGroup, 
 
 
 def args(**kw):
-    base = dict(finish=False, dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
+    base = dict(finish=False, dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, same_resume=False, label="", report=False, verbose=False)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -72,7 +72,7 @@ def pipeline(monkeypatch):
     ctl = argparse.Namespace(jobs=[], applied=[], results={}, profile_busy=None)
 
     async def fake_apply(job, profile, resume_pdf, cover_pdf, cover_text, **kw):
-        assert resume_pdf.is_file() and cover_pdf.is_file()
+        assert resume_pdf.is_file() and (cover_pdf is None or cover_pdf.is_file())
         ctl.applied.append((job.company, kw["auto"]))
         return ctl.results.get(job.company, ("SUBMITTED", "Confirmation page seen"))
 
@@ -463,7 +463,7 @@ def test_job_you_submitted_by_hand_is_not_tried_again(tmp_path):
     main.remember_pending(a, 8, "", tmp_path / "r.pdf", tmp_path / "c.pdf", "")
     main.save_queue([{"job_obj": j, "score": 7, "reasoning": "", "added": "2999-01-01 00:00"} for j in (a, b)])
     assert main.mark_applied("nobody") == 0 and len(main.load_pending()) == 1
-    assert main.mark_applied("aroha") == 1
+    assert main.mark_applied("aroha") == 1 and main.mark_applied("aroha") == 1
     assert main.load_pending() == [] and [i["job_obj"].company for i in main.load_queue()] == ["Acme"]
     assert "https://x.com/1" in main.LOG_PATH.read_text() and "SUBMITTED" in main.LOG_PATH.read_text()
 
@@ -476,3 +476,36 @@ def test_low_scores_are_applied_to_on_dice_only_but_never_junior_jobs(pipeline, 
     assert [c for c, _ in pipeline.applied] == ["Mid", "Low", "Top"]
     skipped = {r["Company"]: r["Notes"] for r in log_rows(sandbox) if r["Status"] == "SKIPPED_LOW_SCORE"}
     assert set(skipped) == {"Junior Co", "Poor", "Junior Inc"} and skipped["Junior Co"].startswith("Entry-level or low-paid")
+
+
+def dice_job(company, **kw):
+    return make_job(**{"company": company, "url": f"https://www.dice.com/job-detail/{company}", "apply_url": "", "site": "dice", **kw})
+
+
+def test_same_resume_run_sends_the_master_resume_to_dice_only_without_ai(pipeline, sandbox, monkeypatch):
+    seen = {}
+
+    async def fake_apply(job, profile, resume_pdf, cover_pdf, cover_text, **kw):
+        assert kw["form_only"] and kw["auto"] and cover_pdf is None and resume_pdf.is_file()
+        seen[job.company] = resume_pdf
+        return {"Odd": ("FORM_NOT_KNOWN", "x")}.get(job.company, ("SUBMITTED", "ok"))
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    FakeTailor.fail_scoring = FakeTailor.fail_tailoring = AssertionError("no AI in this run")
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: pipeline.jobs if cfg["sites"] == ["dice"] else [])
+    main.save_queue([{"job_obj": jobs("Indeed Co")[0], "score": 7, "reasoning": "", "added": "2999-01-01 00:00"},
+                     {"job_obj": dice_job("Waiting"), "score": 6, "reasoning": "", "added": "2999-01-01 00:00"}])
+    pipeline.jobs = [dice_job("A"), dice_job("Odd"), dice_job("Cheap", description="Pay: $60,000 - $75,000\n\nDevOps")]
+    assert pipeline.run(same_resume=True) == 0
+    assert list(seen) == ["Waiting", "A", "Odd"] and len(set(seen.values())) == 1
+    assert {i["job_obj"].company for i in main.load_queue()} == {"Indeed Co", "Odd"}   # for the next normal run
+    assert {r["Company"]: r["Status"] for r in log_rows(sandbox)} == {"Waiting": "SUBMITTED", "A": "SUBMITTED",
+                                                                      "Cheap": "SKIPPED_LOW_SCORE"}
+
+
+@pytest.mark.parametrize("status,tried", [("APPROVED_UNCONFIRMED", 3), ("LOGIN_REQUIRED", 1), ("RETRY_BROWSER", 1), ("BLOCKED", 5)])
+def test_same_resume_run_stops_when_something_is_wrong(pipeline, status, tried):
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"]
+    pipeline.results = dict.fromkeys("ABCDE", (status, "x"))
+    pipeline.run(same_resume=True)
+    assert len(pipeline.applied) == tried

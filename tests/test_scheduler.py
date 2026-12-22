@@ -132,3 +132,11 @@ def test_run_that_takes_too_long_is_ended_and_not_repeated(sandbox, monkeypatch)
     scheduler.run_slot("10:00", "k")
     entry = json.loads((sandbox / "schedule_state.json").read_text())["k"]
     assert entry["status"] == "too long" and not scheduler._may_run(entry)
+
+
+def test_one_time_run_starts_at_once_when_the_time_has_passed(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(scheduler, "run_slot", lambda label, key=None, args=None: seen.update(label=label, key=key, args=args) or 0)
+    monkeypatch.setattr(scheduler.time, "sleep", lambda s: seen.setdefault("slept", s))
+    assert scheduler.run_once_at("00:00") == 0
+    assert seen == {"label": "one-time 00:00", "key": None, "args": ["--same-resume", "--label", "one-time 00:00"]}
