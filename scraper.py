@@ -99,14 +99,17 @@ LAST_STATS: dict = {}
 # Statuses that mean "nothing useful happened, try this job again on the next run".
 RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER"}
 
+# How the log's note starts for a job left out whatever its score.
+JUNIOR_NOTE = "Entry-level or low-paid"
 
-def load_processed(log_path: Path) -> tuple[set[str], set[str]]:
+
+def load_processed(log_path: Path, dice_min_score: int | None = None) -> tuple[set[str], set[str]]:
     """
     (URLs, company+title identities) already handled, so we never process a job twice.
 
     A job whose latest row is ERROR (e.g. the API was out of credits) or RETRY_BROWSER (the
     browser couldn't be opened) is not counted as handled, so it is scored again the next time
-    the search returns it.
+    the search returns it. Neither is a Dice job that was skipped for a score that `dice_min_score` now allows.
     """
     urls: set[str] = set()
     identities: set[str] = set()
@@ -116,6 +119,12 @@ def load_processed(log_path: Path) -> tuple[set[str], set[str]]:
             for row in csv.DictReader(f):
                 url = (row.get("URL") or "").strip().lower()
                 if url:
+                    score = (row.get("Match Score") or "").strip()
+                    if (dice_min_score is not None and (row.get("Status") or "").strip().upper() == "SKIPPED_LOW_SCORE"
+                            and "dice.com/" in url and not (row.get("Notes") or "").startswith(JUNIOR_NOTE)
+                            and score.isdigit() and int(score) >= dice_min_score):
+                        latest.pop(url, None)
+                        continue
                     latest[url] = ((row.get("Status") or "").strip().upper(),
                                    job_identity(row.get("Company", ""), row.get("Title", "")))
         for url, (status, ident) in latest.items():
@@ -170,7 +179,7 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
         country_indeed, is_remote
     dice_cfg: the "dice" section, used when sites includes "dice" (see dice.py)
     """
-    already_done, done_identities = load_processed(log_path)
+    already_done, done_identities = load_processed(log_path, (dice_cfg or {}).get("min_match_score"))
     seen: set[str] = set()
     duplicates = 0
     jobs: list[Job] = []

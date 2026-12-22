@@ -42,6 +42,7 @@ class FitScore(BaseModel):
     reasoning: str = Field(description="Two or three sentences explaining the score")
     matching_qualifications: list[str]
     missing_qualifications: list[str]
+    entry_level_or_low_paid: bool = Field(description="True only if the job is clearly entry-level or its stated pay is low")
 
 
 class ResumeCheck(BaseModel):
@@ -188,6 +189,9 @@ class Tailor:
             "Being far overqualified is a poor fit too: if the job is clearly entry-level or junior (it asks "
             "for about 0-2 years, or its stated pay is at a junior level) and the candidate is well past that, "
             "score it 4 or lower. Missing pay or years is not a sign of a junior job. "
+            "Set entry_level_or_low_paid to true only if the job says it is entry-level or junior, asks for no more "
+            "than 2 years of experience, or states pay whose TOP end is $80,000 a year or less, or $40 an hour or "
+            "less. A low fit alone, or missing pay, is not a reason. "
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."

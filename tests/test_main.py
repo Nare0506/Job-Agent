@@ -45,7 +45,8 @@ class FakeTailor:
         if FakeTailor.fail_scoring:
             raise FakeTailor.fail_scoring
         return FitScore(score=FakeTailor.scores.get(job.company, 8), reasoning=f"fit for {job.company}",
-                        matching_qualifications=[], missing_qualifications=[])
+                        matching_qualifications=[], missing_qualifications=[],
+                        entry_level_or_low_paid=job.company.startswith("Junior"))
 
     resume_score = 8
 
@@ -465,3 +466,13 @@ def test_job_you_submitted_by_hand_is_not_tried_again(tmp_path):
     assert main.mark_applied("aroha") == 1
     assert main.load_pending() == [] and [i["job_obj"].company for i in main.load_queue()] == ["Acme"]
     assert "https://x.com/1" in main.LOG_PATH.read_text() and "SUBMITTED" in main.LOG_PATH.read_text()
+
+
+def test_low_scores_are_applied_to_on_dice_only_but_never_junior_jobs(pipeline, sandbox):
+    dice = [make_job(company=c, url=f"https://www.dice.com/job-detail/{c}", apply_url="", site="dice") for c in ("Low", "Junior Co", "Mid")]
+    pipeline.jobs = jobs("Top", "Poor", "Junior Inc") + dice
+    FakeTailor.scores = {"Low": 2, "Junior Co": 6, "Mid": 6, "Top": 10, "Poor": 3, "Junior Inc": 9}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Mid", "Low", "Top"]
+    skipped = {r["Company"]: r["Notes"] for r in log_rows(sandbox) if r["Status"] == "SKIPPED_LOW_SCORE"}
+    assert set(skipped) == {"Junior Co", "Poor", "Junior Inc"} and skipped["Junior Co"].startswith("Entry-level or low-paid")

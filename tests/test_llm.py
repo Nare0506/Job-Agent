@@ -11,7 +11,7 @@ import main
 from llm import FatalAIError, GeminiBackend, ai_config, classify_gemini_error, make_backend, retry_delay
 from tailor import FitScore, Tailor
 
-SCORE = FitScore(score=8, reasoning="Good", matching_qualifications=["AWS"], missing_qualifications=[])
+SCORE = FitScore(score=8, reasoning="Good", matching_qualifications=["AWS"], missing_qualifications=[], entry_level_or_low_paid=False)
 
 
 def quota_error(per: str = "Minute", delay: str = "37s", limit: int = 10):

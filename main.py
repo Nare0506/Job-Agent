@@ -456,8 +456,9 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
 class Scorer:
     """Scores jobs one by one, logs the poor matches, and stops the run when the AI itself is failing."""
 
-    def __init__(self, tailor: Tailor, min_score: int):
+    def __init__(self, tailor: Tailor, min_score: int, dice_min_score: int | None = None):
         self.tailor, self.min_score, self.failures = tailor, min_score, 0
+        self.dice_min_score = min_score if dice_min_score is None else dice_min_score
 
     def score(self, job: Job, label: str):
         """The FitScore of a job worth applying to, or None (then it is logged)."""
@@ -477,7 +478,11 @@ class Scorer:
             return None
         self.failures = 0
         print(f"   Match score: {fit.score}/10 - {fit.reasoning}")
-        if fit.score < self.min_score:
+        if fit.entry_level_or_low_paid:
+            print(f"   Skipped: {scraper.JUNIOR_NOTE.lower()} job")
+            log_application(job, fit.score, "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {fit.reasoning}")
+            return None
+        if fit.score < (self.dice_min_score if sites.site_key(job.url, job.site) == "dice" else self.min_score):
             log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
             return None
         return fit
@@ -589,7 +594,7 @@ async def run(args: argparse.Namespace) -> int:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
-        scorer = Scorer(tailor, min_score)
+        scorer = Scorer(tailor, min_score, config.get("dice", {}).get("min_match_score"))
         if args.auto and not args.dry_run:
             # Nobody is waiting: score everything first, then apply to the best matches first. A job that isn't
             # reached stays in the queue for the next run.
@@ -612,8 +617,9 @@ async def run(args: argparse.Namespace) -> int:
                     item["made_from"] = config["_resume_print"]
                 save_queue(queue)
             ready = sorted((i for i in queue if i["score"] is not None),
-                           key=lambda i: (-i["score"], sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice"))
-            print(f"\n{len(ready)} job(s) to apply to, best match first.")
+                           key=lambda i: (sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice", -i["score"]))
+            # Dice first: its form needs few AI requests, where one application elsewhere can need a hundred.
+            print(f"\n{len(ready)} job(s) to apply to: Dice first, best match first.")
             hours = float(config.get("schedule", {}).get("max_run_hours", 5))
             for n, item in enumerate(ready, 1):
                 if applied >= max_apps:

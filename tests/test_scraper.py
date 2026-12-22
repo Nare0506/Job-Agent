@@ -132,3 +132,14 @@ def test_unrelated_titles_from_every_board_are_left_out_before_scoring(sandbox, 
     monkeypatch.setattr(scraper, "scrape_jobs", lambda **kw: pd.DataFrame(rows))
     jobs = fetch_jobs(SEARCH, sandbox / "applications_log.csv", {"title_must_contain": ["devops"]})
     assert [j.title for j in jobs] == ["Senior DevOps Engineer"]
+
+
+def test_dice_jobs_skipped_under_the_old_cutoff_come_back_once(sandbox):
+    log = sandbox / "applications_log.csv"
+    low = {"Title": "T", "Status": "SKIPPED_LOW_SCORE", "Match Score": "3"}
+    write_log(log, [{"URL": "https://www.dice.com/job-detail/1", "Company": "A", **low},
+                    {"URL": "https://www.dice.com/job-detail/2", "Company": "B", **low, "Notes": "Entry-level or low-paid: x"},
+                    {"URL": "https://www.indeed.com/3", "Company": "C", **low}])
+    left = {"https://www.dice.com/job-detail/2", "https://www.indeed.com/3"}
+    assert load_processed(log, 0)[0] == left
+    assert len(load_processed(log, 4)[0]) == len(load_processed(log)[0]) == 3

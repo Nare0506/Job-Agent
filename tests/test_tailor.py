@@ -123,7 +123,7 @@ def test_lock_roles_restores_headers_and_headings(fake_claude):
 
 # ---- Claude calls (faked) -------------------------------------------------------------
 def test_score_job_clamps_score_and_caches_resume(fake_claude, master_resume, job):
-    fake_claude.reply(FitScore(score=14, reasoning="Great", matching_qualifications=[], missing_qualifications=[]))
+    fake_claude.reply(FitScore(score=14, reasoning="Great", matching_qualifications=[], missing_qualifications=[], entry_level_or_low_paid=False))
     result = Tailor(master_resume, model="m").score_job(job)
     assert result.score == 10
     call = fake_claude.calls[0]
