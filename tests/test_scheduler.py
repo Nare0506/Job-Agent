@@ -24,6 +24,10 @@ def at(h, m=0, day=21, month=12):
     (at(6, 30), {"2026-12-21 04:00": {}}, None),    # already ran
     (at(10, 5), {"2026-12-21 04:00": {}}, at(10)),
     (at(23, 0), {}, None),
+    (at(10, 30), {"2026-12-21 10:00": {"status": "running"}}, at(10)),        # cut off: once more
+    (at(10, 30), {"2026-12-21 10:00": {"status": "exit -9"}}, at(10)),
+    (at(10, 30), {"2026-12-21 10:00": {"status": "running", "attempts": 2}}, None),
+    (at(10, 30), {"2026-12-21 10:00": {"status": "exit 2"}}, None),
 ])
 def test_due_slot(now, state, expected):
     assert scheduler.due_slot(now, CFG, state) == expected
@@ -89,3 +93,16 @@ def test_run_slot_skips_when_another_run_holds_the_lock(sandbox, monkeypatch):
 def test_state_keeps_last_60_slots(sandbox):
     scheduler._save_state({f"2026-01-{i:03d}": {} for i in range(100)})
     assert len(json.loads((sandbox / "schedule_state.json").read_text())) == 60
+
+
+def test_report_says_when_a_scheduled_run_was_cut_off_or_never_started(sandbox):
+    now = datetime.now(ET)
+    write_config(sandbox, schedule={"times": ["00:00"], "timezone": "America/New_York"})
+    key = f"{now:%Y-%m-%d} 00:00"
+    (sandbox / "schedule_state.json").write_text(json.dumps({key: {"status": "running", "started": "x"}}))
+    assert "was cut off" in scheduler.unfinished_slots()[0]
+    with (sandbox / "schedule.lock").open("w") as lock:
+        scheduler.fcntl.flock(lock, scheduler.fcntl.LOCK_EX)
+        assert "still going" in scheduler.unfinished_slots()[0]
+    (sandbox / "schedule_state.json").write_text(json.dumps({"2026-01-01 00:00": {"status": "ok"}}))
+    assert "did not start" in scheduler.unfinished_slots()[0]

@@ -227,7 +227,9 @@ or `LOGIN_REQUIRED`, and the run moves on to the next job. `python main.py --rep
 those under "Need you today" with their links and the reason. To finish them, run
 `python main.py --finish` (or press "Finish … that need you" on the dashboard): the agent fills in
 each form again with the same PDFs and waits while you log in or solve the CAPTCHA in the browser
-window. An application that crashed before Submit is tried once more by the next run.
+window. An application that crashed or ran out of steps before Submit is tried once more by the next run
+(`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
+that was cut off is started once more, and `--report` says so.
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),

@@ -308,7 +308,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     provider, model = browser_model(config)
     status, notes = await apply_to_job(
         job, profile, resume_pdf, cover_pdf, cover_text,
-        model=model, max_steps=config["applier"].get("max_steps", 60),
+        model=model, max_steps=config["applier"].get("max_steps", 90),
+        max_minutes=float(config["applier"].get("max_minutes", 50)),
         master_resume=config["_master_resume"],
         answer_model=config["applier"].get("answer_model") or "claude-opus-5-5",
         auto=args.auto,
@@ -339,6 +340,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         notes += " | Tried again on the next run."
     else:
         forget_pending(job)
+        if status == "ERROR":   # the second time: leave it for --finish instead of trying forever
+            status = "NOT_SUBMITTED"
     if status in FINISH_STATUSES and resume_pdf.parent != OUTPUT_DIR:
         (resume_pdf.parent / DETAILS_FILE).write_text(
             json.dumps({"job": asdict(job), "cover_letter": cover_text}, indent=2), encoding="utf-8")
@@ -561,6 +564,13 @@ def report(days: int = 7) -> None:
         day = (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
         print(f"   {day}   {per_day[day]:>9}  {needs[day]:>9}")
     print(f"   Total submitted, all time: {sum(per_day.values())}")
+    try:
+        from scheduler import unfinished_slots
+        cut_off = unfinished_slots()
+    except ImportError:   # Windows has no fcntl, and no schedule either
+        cut_off = []
+    for line in cut_off:
+        print(f"\n{line}")
     if RUNS_PATH.exists():
         with RUNS_PATH.open(newline="", encoding="utf-8") as f:
             runs = list(csv.DictReader(f))[-10:]

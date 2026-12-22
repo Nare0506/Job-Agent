@@ -58,7 +58,8 @@
   },
   "applier": {
     "model": "claude-opus-5-5",
-    "max_steps": 60,
+    "max_steps": 90,
+    "max_minutes": 50,
     "max_applications_per_run": 5,
     "answer_model": "claude-opus-5-5"
   },

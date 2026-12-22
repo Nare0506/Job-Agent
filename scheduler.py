@@ -93,8 +93,47 @@ def due_slot(now: datetime, cfg: dict, state: dict) -> datetime | None:
         if slot <= now:
             if now - slot > timedelta(hours=cfg["catch_up_hours"]):
                 return None
-            return None if _key(slot) in state else slot
+            return slot if _may_run(state.get(_key(slot))) else None
     return None
+
+
+MAX_ATTEMPTS = 2
+
+
+def _may_run(entry: dict | None) -> bool:
+    """A slot runs once. If its run was cut off (out of memory, a server restart), it may run once more;
+    run_slot's lock makes sure it isn't simply still going."""
+    if entry is None:
+        return True
+    status = str(entry.get("status", ""))   # "exit -9": main.py was killed
+    return (status == "running" or status.startswith("exit -")) and entry.get("attempts", 1) < MAX_ATTEMPTS
+
+
+def unfinished_slots() -> list[str]:
+    """For the report: scheduled runs of the last day that are going now, were cut off or never started."""
+    cfg, state = schedule_config(), _load_state()
+    now = datetime.now(ZoneInfo(cfg["timezone"]))
+    if not state:   # nothing is scheduled on this computer
+        return []
+    with LOCK_PATH.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            going = False
+        except BlockingIOError:
+            going = True
+    lines = []
+    slots = [s for d in (1, 0) for s in _slots_on(now - timedelta(days=d), cfg) if timedelta(0) <= now - s < timedelta(days=1)]
+    for slot in slots:
+        entry = state.get(_key(slot))
+        if entry is None:
+            if _key(slot) > min(state):
+                lines.append(f"The {slot:%H:%M} run on {slot:%b %d} did not start.")
+        elif entry.get("status") == "running":
+            lines.append(f"The {slot:%H:%M} run on {slot:%b %d} is still going (started {entry.get('started', '')})." if going
+                         else f"The {slot:%H:%M} run on {slot:%b %d} was cut off (started {entry.get('started', '')}).")
+        elif str(entry.get("status", "")).startswith("exit -"):
+            lines.append(f"The {slot:%H:%M} run on {slot:%b %d} was killed ({entry['status']}). Out of memory is the usual cause.")
+    return lines
 
 
 def _key(slot: datetime) -> str:
@@ -112,9 +151,10 @@ def run_slot(label: str, key: str | None = None) -> int:
             return 0
         state = _load_state()
         if key:
-            if key in state:
+            if not _may_run(state.get(key)):
                 return 0
-            state[key] = {"started": datetime.now().isoformat(timespec="seconds"), "status": "running"}
+            state[key] = {"started": datetime.now().isoformat(timespec="seconds"), "status": "running",
+                          "attempts": (state.get(key) or {}).get("attempts", 0) + 1}
             _save_state(state)
         log_file = LOG_DIR / f"run_{datetime.now().strftime('%Y-%m-%d_%H%M')}.log"
         print(f"Starting the {label} run. Output: {log_file}")
