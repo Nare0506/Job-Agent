@@ -15,6 +15,8 @@ Usage:
                                    # submits by itself (this is what the daily schedule runs)
     python main.py --tailor-only   # find jobs and tailor resumes only, never apply (the cloud server runs this)
     python main.py --tailor-only --email   # ...and email the new resumes to you
+    python main.py --finish        # go through the jobs that needed you, one by one: the agent fills in
+                                   # the form and waits while you log in or solve the CAPTCHA
     python main.py --report        # how many applications were submitted, per day and per run
 
 If the browser can't be opened for a job (for example the "Log in to job sites" window still has
@@ -112,7 +114,7 @@ def log_application(job: Job, score: int | str, status: str, notes: str = "") ->
             "URL": job.url,
             "Match Score": score,
             "Status": status,
-            "Notes": notes.replace("\n", " ")[:500],
+            "Notes": notes.replace("\n", " ")[:2000],
             "Site": sites.site_key(job.url, job.site),
             "Apply URL": job.apply_url or job.url,
         })
@@ -161,6 +163,79 @@ def forget_pending(job: Job) -> None:
     remaining = [i for i in items if i["job_obj"].key != job.key]
     if len(remaining) != len(items):
         save_pending(remaining)
+
+
+# --------------------------------------------------------------------------------------
+# Jobs that stopped at something only a person can do (python main.py --finish)
+# --------------------------------------------------------------------------------------
+FINISH_STATUSES = {"BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED"}
+DETAILS_FILE = "job.json"   # next to the job's PDFs
+
+
+def latest_rows() -> list[dict]:
+    """The newest log row of each job, oldest first."""
+    latest: dict[str, dict] = {}
+    if LOG_PATH.exists():
+        with LOG_PATH.open(newline="", encoding="utf-8") as f:
+            for i, row in enumerate(csv.DictReader(f)):
+                key = (row.get("URL") or "").strip().lower() or f"row-{i}"
+                latest.pop(key, None)
+                latest[key] = row
+    return list(latest.values())
+
+
+def error_count(job: Job) -> int:
+    if not LOG_PATH.exists():
+        return 0
+    with LOG_PATH.open(newline="", encoding="utf-8") as f:
+        return sum(1 for r in csv.DictReader(f) if (r.get("URL") or "").strip().lower() == job.key
+                   and (r.get("Status") or "").upper() == "ERROR" and "PDF: " in (r.get("Notes") or ""))
+
+
+def load_unfinished_by_hand() -> list[dict]:
+    """Jobs whose latest status needs a person and whose resume still exists, newest first."""
+    items = []
+    for row in reversed(latest_rows()):
+        if (row.get("Status") or "").upper() not in FINISH_STATUSES:
+            continue
+        rel, reason, happened = sites.split_notes(row.get("Notes") or "")
+        resume = OUTPUT_DIR / rel
+        if "/" not in rel or not resume.is_file():   # one folder per job
+            continue
+        try:
+            details = json.loads((resume.parent / DETAILS_FILE).read_text(encoding="utf-8"))
+            job, cover_text = Job(**details["job"]), details["cover_letter"]
+        except Exception:   # logged before the details were saved: the log has enough to apply
+            job = Job(title=row.get("Title", ""), company=row.get("Company", ""), location="", url=row.get("URL", ""),
+                      apply_url=row.get("Apply URL") or row.get("URL", ""), description="", site=row.get("Site") or "", date_posted="")
+            cover_text = ""
+        cover = next((p for p in sorted(resume.parent.glob("*.pdf")) if p != resume), None)
+        if cover is None:
+            continue
+        score = row.get("Match Score") or ""
+        items.append({"job": job, "score": int(score) if score.isdigit() else score, "reasoning": reason,
+                      "resume_pdf": resume, "cover_pdf": cover, "cover_letter": cover_text,
+                      "status": row["Status"], "happened": happened})
+    return items
+
+
+async def finish_jobs(args: argparse.Namespace, config: dict, profile: dict) -> int:
+    items = load_unfinished_by_hand()
+    if not items:
+        print("No job is waiting for you.")
+        return 0
+    print(f"\n{len(items)} job(s) stopped at something only you can do. The agent fills in each form again and asks "
+          "you when it needs a login or a CAPTCHA. Do that in the browser window, then type done.")
+    done = 0
+    for i, item in enumerate(items, 1):
+        if args.max_apps and done >= args.max_apps:
+            break
+        job = item["job"]
+        print(f"\n[{i}/{len(items)}] {job.title} @ {job.company}\n   Stopped last time: {item['status']} - "
+              f"{item['happened'] or 'no reason recorded'}")
+        done += await apply_step(job, item["score"], item["reasoning"], item["resume_pdf"], item["cover_pdf"],
+                                 item["cover_letter"], args, config, profile)
+    return 0
 
 
 def load_json(name: str) -> dict:
@@ -258,7 +333,15 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         log_application(job, score, status, f"{pdf_note} | Nothing was sent. Will try again on the next run. {notes}")
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
-    forget_pending(job)
+    if status == "ERROR" and error_count(job) == 0:
+        # A crash or a run out of steps, before Submit was approved: worth one more try.
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        notes += " | Tried again on the next run."
+    else:
+        forget_pending(job)
+    if status in FINISH_STATUSES and resume_pdf.parent != OUTPUT_DIR:
+        (resume_pdf.parent / DETAILS_FILE).write_text(
+            json.dumps({"job": asdict(job), "cover_letter": cover_text}, indent=2), encoding="utf-8")
     log_application(job, score, status, f"{pdf_note} | {notes}")
     RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning, "resume_pdf": resume_pdf,
                          "cover_pdf": cover_pdf, "status": status, "notes": notes})
@@ -293,6 +376,8 @@ async def run(args: argparse.Namespace) -> int:
             busy = free_profile()
             if busy:
                 raise StopRun(busy, code=2)
+            if args.finish:
+                return await finish_jobs(args, config, profile)
 
             # 0. Jobs from an earlier run whose browser never opened (PDFs already made)
             pending = load_pending()
@@ -394,7 +479,7 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
     row = {
         "Started": started.strftime("%Y-%m-%d %H:%M"),
         "Finished": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "Label": args.label or ("scheduled" if args.auto else "manual"),
+        "Label": args.label or ("scheduled" if args.auto else "finish" if args.finish else "manual"),
         "Mode": "tailor only" if args.tailor_only else "dry run" if args.dry_run else ("auto" if args.auto else "interactive"),
         "New Jobs": c["_new"],
         "Duplicates Skipped": c["_duplicates"],
@@ -461,12 +546,13 @@ def report(days: int = 7) -> None:
                 elif status in NEEDS_YOU_STATUSES:
                     needs[day] += 1
                     if day == today:
-                        needs_today.append(f"{row.get('Company', '')} - {row.get('Title', '')}: {status}  {row.get('Apply URL') or row.get('URL', '')}")
+                        needs_today.append(f"{row.get('Company', '')} - {row.get('Title', '')}: {status}  {row.get('Apply URL') or row.get('URL', '')}\n"
+                                           f"      Why: {sites.split_notes(row.get('Notes') or '')[2] or 'not recorded'}")
     print(f"\nApplications submitted today ({today}): {per_day[today]}")
     for line in submitted_today:
         print(f"   {line}")
     if needs_today:
-        print(f"\nNeed you today (finish these by hand): {len(needs_today)}")
+        print(f"\nNeed you today (python main.py --finish goes through them with you): {len(needs_today)}")
         for line in needs_today:
             print(f"   {line}")
     print(f"\nLast {days} days:")
@@ -498,12 +584,16 @@ def main() -> None:
     parser.add_argument("--hours-old", type=int, default=0, help="Override config.json search.hours_old for this run")
     parser.add_argument("--auto", action="store_true",
                         help="Unattended: answer every question and submit without asking (the daily schedule uses this)")
+    parser.add_argument("--finish", action="store_true",
+                        help="Go through the jobs that needed you (login, CAPTCHA), with the agent filling in the forms")
     parser.add_argument("--label", default="", help="Name for this run in runs_log.csv, e.g. 04:00")
     parser.add_argument("--report", action="store_true", help="Show how many applications were submitted, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     if args.tailor_only:
         args.dry_run = True
+    if args.finish and (args.auto or args.dry_run):
+        parser.error("--finish needs you at the keyboard: don't combine it with --auto, --dry-run or --tailor-only")
     if args.report:
         report()
         return

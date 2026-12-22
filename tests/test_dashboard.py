@@ -181,3 +181,10 @@ def test_portal_apps_endpoint(client, sandbox):
         w.writerow({"Portal": "dice", "Company": "Acme", "Title": "SRE", "URL": "https://dice.com/1", "Status": "Applied"})
     data = client.get("/api/portal-apps").get_json()
     assert data["apps"][0]["company"] == "Acme" and data["portals"]["dice"] == "Dice"
+
+
+def test_finish_run_never_submits_by_itself(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(dashboard, "_start_run", lambda cmd: started.append(cmd) or dashboard.jsonify({}))
+    client.post("/api/run", json={"finish": True, "auto": True}, headers=auth())
+    assert started[0][-1] == "--finish" and "--auto" not in started[0]

@@ -58,6 +58,7 @@ STATUS_TEXT = {
     "TAILORED": "Resume ready: apply with the attached PDFs",
     "SUBMITTED": "Submitted",
     "APPROVED_UNCONFIRMED": "Submitted, but no confirmation page was seen: check it",
+    "JOB_CLOSED": "The job no longer accepts applications",
     "ALREADY_APPLIED": "You had already applied",
     "LOGIN_REQUIRED": "Needs you: the site wants you to log in. Apply by hand with the attached PDFs",
     "BLOCKED": "Needs you: a CAPTCHA or a question only you can answer. Apply by hand with the attached PDFs",
@@ -70,7 +71,7 @@ SUBMITTED = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
 def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict) -> EmailMessage:
     n = len(tailored)
     submitted = sum(1 for t in tailored if t.get("status") in SUBMITTED)
-    ready = sum(1 for t in tailored if t.get("status", "TAILORED") not in SUBMITTED | {"ALREADY_APPLIED"})
+    ready = sum(1 for t in tailored if t.get("status", "TAILORED") not in SUBMITTED | {"ALREADY_APPLIED", "JOB_CLOSED"})
     parts = []
     if submitted:
         parts.append(f"{submitted} submitted")

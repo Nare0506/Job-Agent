@@ -97,19 +97,6 @@ def _last_name() -> str:
         return ""
 
 
-def _split_notes(notes: str) -> tuple[str, str, str]:
-    """Notes look like 'PDF: x.pdf | Reason: ... | agent notes' (older rows: just 'PDF: x.pdf')."""
-    pdf, reason, rest = "", "", []
-    for part in notes.split(" | "):
-        if part.startswith("PDF: ") and not pdf:
-            pdf = part[5:].strip()
-        elif part.startswith("Reason: ") and not reason:
-            reason = part[8:].strip()
-        else:
-            rest.append(part)
-    return pdf, reason, " | ".join(rest).strip()
-
-
 def _existing_pdf(name: str) -> str:
     return name if name and (OUTPUT_DIR / name).is_file() else ""
 
@@ -135,7 +122,7 @@ def load_jobs() -> list[dict]:
         for i, row in enumerate(csv.DictReader(f)):
             status = (row.get("Status") or "").strip()
             notes = row.get("Notes") or ""
-            pdf, reason, rest = _split_notes(notes)
+            pdf, reason, rest = sites.split_notes(notes)
             if status == "SKIPPED_LOW_SCORE" and not reason:
                 reason, rest = rest, ""  # low-score rows store only the reasoning
 
@@ -399,6 +386,8 @@ def api_run_start():
     require_token()
     body = request.get_json(silent=True) or {}
     cmd = [sys.executable, "-u", str(BASE_DIR / "main.py")]
+    if body.get("finish"):   # the jobs that needed you, with you at the browser window
+        return _start_run(cmd + ["--finish"])
     if body.get("dry_run"):
         cmd.append("--dry-run")
     try:

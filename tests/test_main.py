@@ -13,7 +13,7 @@ from tailor import BulletGroup, FitScore, RoleRewrite, SkillGroup, TailoredAppli
 
 
 def args(**kw):
-    base = dict(dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
+    base = dict(finish=False, dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -308,3 +308,40 @@ def test_job_that_keeps_failing_does_not_go_first(pipeline, sandbox):
     pipeline.jobs = [first, broken]
     asyncio.run(main.run(args()))
     assert [c for c, _ in pipeline.applied] == ["First", "Broken"]
+
+
+def test_finish_goes_through_the_jobs_that_needed_you(pipeline, sandbox, capsys):
+    pipeline.jobs = [make_job(company="Wall", url="https://x.com/1", description="Full text"),
+                     make_job(company="Fine", url="https://x.com/2"), make_job(company="Closed", url="https://x.com/3")]
+    pipeline.results = {"Wall": ("LOGIN_REQUIRED", "acme.com asks for an account"), "Closed": ("JOB_CLOSED", "expired")}
+    asyncio.run(main.run(args(auto=True)))
+    item, = main.load_unfinished_by_hand()
+    assert (item["job"].company, item["job"].description, item["cover_letter"]) == ("Wall", "Full text", "Hello.\n\nBye.")
+    main.report()
+    assert "Why: acme.com asks for an account" in capsys.readouterr().out
+
+    pipeline.results, pipeline.applied = {}, []
+    pipeline.jobs = [make_job(company="New", url="https://x.com/9")]
+    asyncio.run(main.run(args(finish=True)))
+    assert pipeline.applied == [("Wall", False)]   # no new search, and you approve the Submit
+    assert main.load_unfinished_by_hand() == []
+
+
+def test_finish_works_for_jobs_logged_before_details_were_saved(pipeline, sandbox):
+    pipeline.jobs = [make_job(company="Wall", url="https://x.com/1")]
+    pipeline.results = {"Wall": ("BLOCKED", "CAPTCHA")}
+    asyncio.run(main.run(args(auto=True)))
+    for f in (sandbox / "output").rglob("job.json"):
+        f.unlink()
+    item, = main.load_unfinished_by_hand()
+    assert item["job"].url == "https://x.com/1" and item["cover_pdf"] != item["resume_pdf"]
+
+
+def test_crashed_application_is_tried_once_more_by_the_next_run(pipeline, sandbox):
+    pipeline.jobs = [make_job(company="Alpha")]
+    pipeline.results = {"Alpha": ("ERROR", "Agent crashed")}
+    asyncio.run(main.run(args(auto=True)))
+    assert [i["job_obj"].company for i in main.load_pending()] == ["Alpha"]
+    pipeline.jobs = []
+    asyncio.run(main.run(args(auto=True)))
+    assert len(pipeline.applied) == 2 and main.load_pending() == []
