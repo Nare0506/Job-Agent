@@ -191,6 +191,25 @@ def clean_key(name: str) -> str:
 
 
 PAID_KEY_NAME = "GEMINI_PAID_API_KEY"
+REQUEST_SECONDS = 300   # Google's library waits forever by default, and one lost answer then hangs the whole run
+
+
+def _client(key: str):
+    from google import genai
+    from google.genai import types
+
+    return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=int(REQUEST_SECONDS * 1000)))
+
+
+def _connection_errors() -> tuple:
+    """No answer in time, or a dropped connection (google-genai uses httpx or httpx2, whichever is installed)."""
+    found = []
+    for name in ("httpx", "httpx2"):
+        try:
+            found.append(__import__(name).TransportError)
+        except ImportError:
+            pass
+    return tuple(found)
 
 
 class GeminiBackend:
@@ -204,10 +223,8 @@ class GeminiBackend:
         if not key:
             raise FatalAIError("GEMINI_API_KEY is not set. Create a free key at https://aistudio.google.com/apikey "
                                "and put it in .env as GEMINI_API_KEY=...")
-        from google import genai
-
-        self.client = genai.Client(api_key=key)
-        self.paid_client = (genai.Client(api_key=clean_key(PAID_KEY_NAME))
+        self.client = _client(key)
+        self.paid_client = (_client(clean_key(PAID_KEY_NAME))
                             if any(m.startswith(PAID) for m in models) else None)
         self.work, self.budget = work, budget
         self.models = [m for i, m in enumerate(models) if m and m not in models[:i]]
@@ -268,6 +285,16 @@ class GeminiBackend:
                     self.models.pop(0)
                     return None
                 raise
+            except _connection_errors() as exc:
+                waits += 2   # each try can take REQUEST_SECONDS, so two tries per model
+                logger.warning("No answer from Gemini %s (%s)", name, type(exc).__name__)
+                if waits < self.max_waits:
+                    self.sleep(5)
+                    continue
+                if len(self.models) == 1:
+                    raise
+                self.models.pop(0)
+                return None
 
     def _record(self, model: str, paid: bool, response) -> None:
         used = getattr(response, "usage_metadata", None)
@@ -410,8 +437,7 @@ def check(name: str = "GEMINI_API_KEY") -> int:
         return 0
     try:
         if name == PAID_KEY_NAME:
-            from google import genai
-            genai.Client(api_key=clean_key(name)).models.get(model=cfg["gemini_paid_model"])
+            _client(clean_key(name)).models.get(model=cfg["gemini_paid_model"])
         else:
             GeminiBackend([cfg["gemini_model"]]).client.models.get(model=cfg["gemini_model"])
     except FatalAIError as exc:

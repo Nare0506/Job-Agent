@@ -112,7 +112,7 @@ class FakeIMAP:
     mails: list[bytes] = []
     opened_readonly = None
 
-    def __init__(self, host):
+    def __init__(self, host, timeout=None):
         self.host = host
 
     def __enter__(self):

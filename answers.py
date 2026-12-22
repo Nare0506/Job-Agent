@@ -216,7 +216,7 @@ def fetch_verification_code(since: datetime, sender_hint: str = "", wait_seconds
     hint = sender_hint.lower().strip()
     while True:
         try:
-            with imaplib.IMAP4_SSL(host) as imap:
+            with imaplib.IMAP4_SSL(host, timeout=60) as imap:
                 imap.login(user, password)
                 imap.select("INBOX", readonly=True)
                 day = since_utc.strftime("%d-%b-%Y")

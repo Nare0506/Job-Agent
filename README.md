@@ -245,7 +245,8 @@ those under "Need you today" with their links and the reason. To finish them, ru
 each form again with the same PDFs and waits while you log in or solve the CAPTCHA in the browser
 window. An application that crashed or ran out of steps before Submit is tried once more by the next run
 (`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
-that was cut off is started once more, and `--report` says so.
+that was cut off is started once more, and `--report` says so. A scheduled run that writes nothing to
+its log for 30 minutes is ended and started once more; one that takes 5¾ hours is ended.
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),
