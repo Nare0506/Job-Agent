@@ -170,18 +170,25 @@ async def _fill(page, field: dict, answer: Callable[[str, str, str], str]) -> No
         await page.locator(f"[data-ja='{match}']").check(force=True)
 
 
-async def _describe(page, reason: str) -> None:
-    """Labels, buttons and headings of the page we didn't recognise, so the script can learn it."""
+async def _snapshot(page) -> str:
+    """The page's headings, labels and buttons, never what is filled in."""
+    fields = [{k: f[k] for k in ("kind", "label", "required")} | {"options": [o for o, _ in f["options"]][:12]}
+              for f in await page.evaluate(_FIELDS_JS)]
+    parts = await page.evaluate("""() => { const r = document.querySelector('main') || document.body;
+        const t = s => [...r.querySelectorAll(s)].map(e => ((e.innerText || '').trim() || e.getAttribute('aria-label') || e.title
+            || '<' + e.tagName.toLowerCase() + ' ' + (e.id || e.dataset.testid || e.className || 'no name') + '>').slice(0, 80));
+        return {headings: t('h1,h2,h3,h4,legend'), buttons: t('button,a,[role=button],[role=menuitem]').slice(0, 40),
+                files: [...document.querySelectorAll('input[type=file]')].map(e => e.id + '|' + e.name + '|' + e.accept)}; }""")
+    return f"  page: {page.url.split('?')[0]}\n  {parts}\n  fields: {fields}\n"
+
+
+async def _describe(page, reason: str, passed: list[str] = ()) -> None:
+    """Note a form this script doesn't know, so that it can learn it."""
     try:
-        fields = [{k: f[k] for k in ("kind", "label", "required")} | {"options": [o for o, _ in f["options"]][:12]}
-                  for f in await page.evaluate(_FIELDS_JS)]
-        parts = await page.evaluate("""() => { const r = document.querySelector('main') || document.body;
-            const t = s => [...r.querySelectorAll(s)].map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 80)).filter(Boolean);
-            return {headings: t('h1,h2,h3,legend'), buttons: t('button,a[role=button],[role=button]').slice(0, 40),
-                    files: r.querySelectorAll('input[type=file]').length}; }""")
+        now = await _snapshot(page)
         LOG_FILE.parent.mkdir(exist_ok=True)
         with LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M} {reason}\n  page: {page.url.split('?')[0]}\n  {parts}\n  fields: {fields}\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} {reason}\n" + "".join(p for p in passed if p != now) + now)
     except Exception as exc:
         logger.debug("Could not describe the form: %s", exc)
 
@@ -191,6 +198,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
     """Fill in and submit one form. Returns (status, notes), or None when the browser agent should do it."""
     clicked = False
     notes: list[str] = []
+    passed: list[str] = []   # pages without a place for the resume
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
         resume_added = False
@@ -207,6 +215,8 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 raise NotRecognised("the application opens on another page")
             if not resume_added:
                 resume_added = await _add_resume(page, resume_pdf)
+                if not resume_added:   # noted only if the form is handed over
+                    passed.append(await _snapshot(page))
                 if resume_added:
                     try:
                         if await _upload(page, UPLOAD_COVER, cover_pdf):
@@ -247,7 +257,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
             return "APPROVED_UNCONFIRMED", f"Submit was clicked on Dice, then: {type(exc).__name__}. Check it by hand."
         reason = str(exc) if isinstance(exc, NotRecognised) else f"{type(exc).__name__}: {str(exc).splitlines()[0][:150] if str(exc) else ''}"
         print(f"   Dice's form needs the browser agent ({reason})", flush=True)
-        await _describe(page, reason)
+        await _describe(page, reason, passed)
         return None
 
 
