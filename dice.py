@@ -194,7 +194,7 @@ def reject_reason(row: dict, text: str, cfg: dict) -> str:
     if cfg.get("c2c_only"):
         if _NO_C2C.search(re.sub(r"(?i)c2c\s+only", "C2C", _EITHER.sub("C2C", text))):
             return "doesn't take corp-to-corp"
-        if "third party" not in str(row.get("employmentType") or "").lower() and not _C2C.search(text):
+        if not cfg.get("c2c_include_unstated") and "third party" not in str(row.get("employmentType") or "").lower() and not _C2C.search(text):
             return "doesn't say it takes corp-to-corp"
     if cfg.get("skip_security_clearance") and _CLEARANCE.search(_NO_CLEARANCE.sub(" ", text)):
         return "needs a security clearance"

@@ -199,3 +199,20 @@ def test_clearance_and_local_only(text, ok):
 
 def test_c2c_search_covers_both_contract_tags():
     assert dice.settings(SEARCH, {"c2c_only": True})["employment_types"] == ["THIRD_PARTY", "CONTRACTS"]
+
+
+def test_unstated_c2c_can_be_kept_but_refusals_never_are():
+    cfg = {"c2c_only": True, "c2c_include_unstated": True}
+    row = {"title": "SRE", "employmentType": "Contract"}
+    assert dice.reject_reason(row, "Long term contract", cfg) == ""
+    assert dice.reject_reason(row, "W2 only", cfg) and dice.reject_reason(row, "No C2C", cfg)
+
+
+def test_rejected_job_is_downloaded_once_and_matches_are_listed(client, tmp_path, caplog):
+    caplog.set_level("INFO")
+    client.rows = [{**ROW, "employmentType": "Contract"},
+                   {**ROW, "guid": "g2", "companyName": "Globex", "detailsPageUrl": "https://www.dice.com/job-detail/g2",
+                    "employmentType": "Contract, Third Party"}]
+    [job] = scraper.fetch_jobs(SEARCH, tmp_path / "log.csv", {"search_terms": ["A", "B", "C"], "c2c_only": True})
+    assert job.company == "Globex" and client.described == ["g1", "g2"]
+    assert "1 new job(s) match" in caplog.text and "Globex" in caplog.text

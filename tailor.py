@@ -156,18 +156,20 @@ def load_master_resume(base_dir: Path) -> str:
 # AI calls
 # --------------------------------------------------------------------------------------
 class Tailor:
-    def __init__(self, master_resume: str, model: str = "claude-opus-5-5", backend=None):
+    def __init__(self, master_resume: str, model: str = "claude-opus-5-5", backend=None, scoring_backend=None):
         # backend: an llm.GeminiBackend or llm.ClaudeBackend (see llm.make_backend). Without one,
         # Claude is used with `model`.
         self.backend = backend or ClaudeBackend(model)
+        self.scoring_backend = scoring_backend or self.backend
         self.master_resume = master_resume
         self.roles = parse_master_roles(master_resume)
         if not self.roles:
             logger.warning("Could not read the roles in the EXPERIENCE section; role headers come from the model")
 
-    def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int):
+    def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int,
+               backend=None):
         """One structured-output request (refusals and empty replies raise RuntimeError)."""
-        return self.backend.parse(system=system, context=f"<master_resume>\n{self.master_resume}\n</master_resume>",
+        return (backend or self.backend).parse(system=system, context=f"<master_resume>\n{self.master_resume}\n</master_resume>",
                                   prompt=prompt, schema=schema, effort=effort, max_tokens=max_tokens)
 
     def score_job(self, job: Job) -> FitScore:
@@ -176,10 +178,14 @@ class Tailor:
             "description and rate the fit from 1 to 10. Weigh hard requirements (core skills, years of "
             "experience, seniority, required degrees or clearances, location/visa) most heavily. "
             "7 means a credible, competitive applicant; reserve 9-10 for near-perfect matches. "
+            "Being far overqualified is a poor fit too: if the job is clearly entry-level or junior (it asks "
+            "for about 0-2 years, or its stated pay is at a junior level) and the candidate is well past that, "
+            "score it 5 or lower. Missing pay or years is not a sign of a junior job. "
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."
-        result = self._parse(system=system, prompt=prompt, schema=FitScore, effort="low", max_tokens=4000)
+        result = self._parse(system=system, prompt=prompt, schema=FitScore, effort="low", max_tokens=4000,
+                             backend=self.scoring_backend)
         result.score = max(1, min(10, result.score))
         return result
 

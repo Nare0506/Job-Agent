@@ -137,6 +137,26 @@ def load_processed(log_path: Path) -> tuple[set[str], set[str]]:
     return urls, identities
 
 
+def load_unfinished(log_path: Path, min_score: int) -> dict[str, int]:
+    """
+    {URL: score} of good matches whose application stopped with an error, so the next run can start with them.
+    Only after a first error: a job that keeps failing must not take the first place in every run.
+    """
+    rows: dict[str, list[dict]] = {}
+    if log_path.exists():
+        with log_path.open(newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                if url := (row.get("URL") or "").strip().lower():
+                    rows.setdefault(url, []).append(row)
+    unfinished = {}
+    for url, history in rows.items():
+        errors = [r for r in history if (r.get("Status") or "").strip().upper() == "ERROR"
+                  and (r.get("Match Score") or "").strip().isdigit()]
+        if len(errors) == 1 and errors[0] is history[-1] and int(errors[0]["Match Score"]) >= min_score:
+            unfinished[url] = int(errors[0]["Match Score"])
+    return unfinished
+
+
 def load_processed_urls(log_path: Path) -> set[str]:
     return load_processed(log_path)[0]
 
@@ -170,6 +190,7 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
             job.description = _clean(row["description"]())
         if not job.description:
             logger.debug("Skipping %s @ %s: no description", job.title, job.company)
+            seen.add(job.key)   # don't download and check it again for the next search term
             return
         seen.add(job.key)
         if job.identity:
@@ -182,6 +203,9 @@ def fetch_jobs(search_cfg: dict, log_path: Path, dice_cfg: dict | None = None) -
     if "dice" in sites:
         for row in dice.search_rows(search_cfg, dice_cfg):
             add(row)
+        logger.info("Dice: %d new job(s) match your rules%s", len(jobs), ":" if jobs else "")
+        for job in jobs:
+            logger.info("   %s at %s (%s)", job.title, job.company, job.location)
 
     for term in search_cfg["search_terms"] if jobspy_sites else []:
         for location in search_cfg["locations"]:

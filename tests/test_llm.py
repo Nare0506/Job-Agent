@@ -131,10 +131,41 @@ def test_missing_key_stops_the_run(monkeypatch):
 def test_server_errors_are_retried_then_raised(gemini):
     busy = errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}})
     gemini.queue = [busy] * 5
-    b = backend()
+    b = backend(models=["m1"])
     with pytest.raises(errors.ServerError):
         ask(b)
     assert len(b.slept) == GeminiBackend.max_waits
+
+
+def test_overloaded_model_is_replaced_by_the_next(gemini):
+    busy = errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}})
+    gemini.queue = [busy] * 5 + [FakeResponse(parsed=SCORE)]
+    assert ask(backend()) == SCORE
+    assert gemini.calls[-1]["model"] != gemini.calls[0]["model"]
+
+
+def test_browser_models_end_with_the_ones_that_have_a_large_daily_limit():
+    assert llm.browser_models({}) == ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert llm.browser_models({"ai": {"gemini_browser_fallback_models": []}}) == ["gemini-3.6-flash"]
+
+
+def test_scoring_uses_its_own_models(gemini, master_resume, job):
+    scoring = llm.make_scoring_backend({})
+    assert scoring.models == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    assert llm.make_scoring_backend({"ai": {"provider": "claude"}}) is None
+
+    used = []
+
+    class Fake:
+        def __init__(self, name):
+            self.name = name
+
+        def parse(self, **kw):
+            used.append(self.name)
+            return SCORE
+
+    tailor = Tailor(master_resume, backend=Fake("writing"), scoring_backend=Fake("scoring"))
+    assert tailor.score_job(job).score == 8 and used == ["scoring"]
 
 
 def test_calls_are_spaced_out(gemini):
@@ -196,7 +227,7 @@ def test_answers_and_portal_sync_use_the_given_backend(gemini, job, profile, mas
 
 
 def test_browser_model():
-    assert llm.browser_model({}) == ("gemini", "gemini-3.8-flash")
+    assert llm.browser_model({}) == ("gemini", "gemini-3.6-flash")
     assert llm.browser_model({"ai": {"gemini_browser_model": "g"}}) == ("gemini", "g")
     assert llm.browser_model({"ai": {"provider": "claude"}, "applier": {"model": "claude-y"}}) == ("claude", "claude-y")
 
@@ -214,3 +245,32 @@ def test_html_400_means_a_badly_pasted_key():
     exc = errors.ClientError(400, {"message": "<html><title>Error 400 (Bad Request)!!1</title></html>", "status": "Bad Request"})
     assert classify_gemini_error(exc) == "fatal"
     assert "pasted wrongly" in llm.gemini_fatal_message(exc)
+
+
+GOOD_KEY = "AIza" + "a1_-B" * 7
+
+
+@pytest.mark.parametrize("raw,key,says", [
+    (GOOD_KEY, GOOD_KEY, "39 characters"),
+    (f"\x1b[200~{GOOD_KEY}\x1b[201~", GOOD_KEY, "39"),
+    (f' GEMINI_API_KEY="{GOOD_KEY}" ', GOOD_KEY, "39"),
+    ("AQ.Ab8RN6" + "x" * 40, "AQ.Ab8RN6" + "x" * 40, "AQ."),
+    ("\x16", "", "Cmd+V"),
+    ("cd ~/job-agent && git pull", "", "isn't a Gemini key"),
+])
+def test_key_prompt_finds_the_key_and_never_shows_it(raw, key, says):
+    got, message = llm.key_from_paste(raw)
+    assert got == key and says in message
+    assert not key or key not in message
+
+
+def test_set_key_retries_until_the_key_works_and_keeps_other_settings(sandbox, monkeypatch):
+    env = sandbox / ".env"
+    env.write_text("EMAIL_TO=a@b.c\nGEMINI_API_KEY=\x16\n", encoding="utf-8")
+    monkeypatch.setattr(llm, "__file__", str(sandbox / "llm.py"))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    typed = iter(["not a key", GOOD_KEY])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(typed))
+    monkeypatch.setattr(llm, "check", lambda: 0)
+    assert llm.set_key() == 0
+    assert env.read_text(encoding="utf-8") == f"GEMINI_API_KEY={GOOD_KEY}\nEMAIL_TO=a@b.c\n"

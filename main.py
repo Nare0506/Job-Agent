@@ -41,11 +41,12 @@ from dotenv import load_dotenv
 
 import sites
 from browser_profile import free_profile
-from llm import FatalAIError, ai_config, browser_model, make_backend
+from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
 from tailor import (Tailor, load_master_resume, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
                     safe_filename)
+from terminal import ask
 
 try:
     from applier import RETRY_BROWSER, apply_to_job
@@ -220,7 +221,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         rel = resume_pdf.name
     pdf_note = f"PDF: {rel} | Reason: {reasoning}"
     if not (args.yes or args.auto):
-        choice = input("   Open browser and apply? Review the PDFs first. [y/N/q]: ").strip().lower()
+        choice = ask("   Open browser and apply? Review the PDFs first. [y/N/q]: ").lower()
         if choice == "q":
             raise StopRun("You chose to stop.")
         if choice not in {"y", "yes"}:
@@ -239,6 +240,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         provider=provider,
         answer_backend=config.get("_backend"),
         headless=bool(config["applier"].get("headless", False)),
+        fallback_models=browser_models(config)[1:] if provider == "gemini" else None,
     )
     print(f"   Result: {status} - {notes}")
     if status == "ERROR" and quota_used_up(notes):
@@ -246,6 +248,11 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
         raise FatalAIError("The Gemini free tier's limit was reached while filling in an application. The run "
                            "stopped; that job and the rest are tried again on the next run.")
+    if status == "ERROR" and ai_busy(notes):
+        # Every model stayed overloaded. Nothing was submitted: keep the job and its PDFs for the next run.
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
+        raise FatalAIError("Gemini is overloaded right now, so the application could not be finished. Nothing was "
+                           "submitted. The job is saved and is tried again first on the next run.")
     if status == RETRY_BROWSER:
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text)
         log_application(job, score, status, f"{pdf_note} | Nothing was sent. Will try again on the next run. {notes}")
@@ -264,7 +271,7 @@ async def run(args: argparse.Namespace) -> int:
     config["_master_resume"] = load_master_resume(BASE_DIR)
     ai = ai_config(config)
     config["_backend"] = make_backend(config)  # shared by tailoring and question answers (one rate limit)
-    tailor = Tailor(config["_master_resume"], backend=config["_backend"])
+    tailor = Tailor(config["_master_resume"], backend=config["_backend"], scoring_backend=make_scoring_backend(config))
     print(f"AI: {ai['provider'].title()} "
           f"({ai['claude_model'] if ai['provider'] == 'claude' else ai['gemini_model']})")
     min_score = config["tailoring"].get("min_match_score", 7)
@@ -290,7 +297,7 @@ async def run(args: argparse.Namespace) -> int:
             # 0. Jobs from an earlier run whose browser never opened (PDFs already made)
             pending = load_pending()
             if pending:
-                print(f"\nRetrying {len(pending)} job(s) from an earlier run whose browser never opened.")
+                print(f"\nRetrying {len(pending)} job(s) that an earlier run could not finish.")
             for item in pending:
                 if applied >= max_apps:
                     break
@@ -308,6 +315,9 @@ async def run(args: argparse.Namespace) -> int:
         # 1. Discover
         pending_keys = {i["job_obj"].key for i in load_pending()}
         jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice")) if j.key not in pending_keys]
+        # Good matches whose application broke off last time go first (stable sort: the rest keep their order).
+        unfinished = scraper.load_unfinished(LOG_PATH, min_score)
+        jobs.sort(key=lambda j: -unfinished.get(j.key, 0))
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
         if not jobs:

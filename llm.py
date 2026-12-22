@@ -6,7 +6,9 @@ config.json:
         "provider": "gemini",                  # "gemini" (free with a Google AI Studio key) or "claude"
         "gemini_model": "gemini-3.8-flash",
         "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
-        "gemini_browser_model": "",            # model that fills in applications (default: gemini_model)
+        "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+        "gemini_browser_model": "gemini-3.6-flash",   # fills in applications
+        "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         "claude_model": "claude-opus-5-5",
         "seconds_between_calls": 6             # stay under the free tier's requests-per-minute cap
     }
@@ -16,7 +18,10 @@ the browser agent that fills in applications, and reading your applied-jobs page
 
 Keys come from .env: GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY for Claude.
 
-Gemini's free tier has a cap per minute and a cap per day for each model. A per-minute 429 is
+Gemini's free tier has a cap per minute and a cap per day for each model: about 20 requests a day
+for a Flash model and 500 for a Flash-Lite one. So each kind of work starts on its own model:
+scoring (one request per job found) on Flash-Lite, resumes and answers on the best Flash model,
+and the browser agent (dozens of requests per application) on another Flash model, then Flash-Lite. A per-minute 429 is
 waited out and retried. When a model's daily cap is used up (or the model isn't offered on the
 free tier), the next model in gemini_fallback_models is tried. When none is left, FatalAIError
 stops the run; jobs that weren't scored aren't logged, so the next run picks them up.
@@ -37,6 +42,9 @@ DEFAULTS = {
     "provider": "gemini",
     "gemini_model": "gemini-3.8-flash",
     "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+    "gemini_browser_model": "gemini-3.6-flash",
+    "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "claude_model": "claude-opus-5-5",
     "seconds_between_calls": 6,
 }
@@ -65,6 +73,19 @@ def browser_model(config: dict) -> tuple[str, str]:
     if cfg["provider"] == "claude":
         return "claude", config.get("applier", {}).get("model") or cfg["claude_model"]
     return "gemini", cfg.get("gemini_browser_model") or cfg["gemini_model"]
+
+
+def browser_models(config: dict) -> list[str]:
+    """Gemini models for the browser agent, best first."""
+    return list(dict.fromkeys([browser_model(config)[1], *ai_config(config)["gemini_browser_fallback_models"]]))
+
+
+def make_scoring_backend(config: dict):
+    """Gemini only: a separate backend for scoring, so that it can't use up the models that write and apply."""
+    cfg = ai_config(config)
+    if cfg["provider"] != "gemini" or not cfg["gemini_scoring_models"]:
+        return None
+    return GeminiBackend(cfg["gemini_scoring_models"], seconds_between_calls=float(cfg["seconds_between_calls"]))
 
 
 def make_backend(config: dict, claude_model: str = ""):
@@ -118,10 +139,20 @@ class ClaudeBackend:
 _RETRY_DELAY = re.compile(r"retry(?:Delay)?['\"]?\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
+# What Google AI Studio keys look like: AIza... (39 characters) or AQ....
+_KEY = re.compile(r"AIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])|AQ\.[0-9A-Za-z._\-]{20,}")
+
+
+def _strip_invisible(text: str) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", text)
+    return re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2060\ufeff]", "", text).strip()
+
+
 def clean_key(name: str) -> str:
     """The key from the environment without the invisible characters a paste can add."""
-    key = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", os.environ.get(name) or "")
-    key = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2060\ufeff]", "", key).strip().strip("'\"").strip()
+    key = _strip_invisible(os.environ.get(name) or "").strip("'\"").strip()
+    if found := _KEY.search(key):   # e.g. the whole "GEMINI_API_KEY=..." line was pasted
+        key = found.group()
     if not key:
         return ""
     if not re.fullmatch(r"[A-Za-z0-9._\-]+", key):
@@ -186,8 +217,8 @@ class GeminiBackend:
                     logger.info("Gemini %s is busy or rate-limited; waiting %.0fs", model, min(delay, self.max_wait_seconds))
                     self.sleep(min(delay, self.max_wait_seconds))
                     continue
-                if kind in {"next_model", "wait"}:
-                    # Daily cap used up, model not offered, or still rate-limited after waiting.
+                if kind in {"next_model", "wait"} or (kind == "server" and len(self.models) > 1):
+                    # Daily cap used up, model not offered, or still busy or rate-limited after waiting.
                     logger.warning("Gemini %s unavailable (%s); trying the next model", model, short(exc))
                     self.models.pop(0)
                     return None
@@ -226,7 +257,7 @@ def short(exc: Exception) -> str:
 
 def classify_gemini_error(exc) -> str:
     """fatal | wait (per-minute 429) | next_model (daily cap, unknown model) | server (5xx) | other."""
-    code = getattr(exc, "code", None)
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     text = str(exc)
     low = text.lower()
     if code in (401, 403) or "api key not valid" in low or "api_key_invalid" in low:
@@ -257,9 +288,55 @@ def gemini_fatal_message(exc) -> str:
             f"(create one at https://aistudio.google.com/apikey). Details: {short(exc)}")
 
 
+def ai_busy(text: str) -> bool:
+    """True if this error text says Gemini itself was overloaded (nothing wrong with the job)."""
+    low = (text or "").lower()
+    return any(s in low for s in ("503", "unavailable", "overloaded", "high demand"))
+
+
 def retry_delay(exc) -> float:
     match = _RETRY_DELAY.search(str(exc))
     return float(match.group(1)) + 1 if match else 30.0
+
+
+def key_from_paste(raw: str) -> tuple[str, str]:
+    """(key, what to tell the user) for what was typed at the key prompt. The key is never shown in full."""
+    text = _strip_invisible(raw)
+    if not text:
+        hint = " Paste with Cmd+V, not Ctrl+V." if "\x16" in raw else ""
+        return "", f"Nothing was pasted.{hint}"
+    if found := _KEY.search(text):
+        key = found.group()
+        return key, f"Got a key: {len(key)} characters, starting with {key[:4]}."
+    return "", (f"That isn't a Gemini key: it has {len(text)} characters, but a key has no spaces and starts with "
+                "AIza or AQ. Your clipboard may hold something else. Copy the key again, then come back here and "
+                "press Cmd+V.")
+
+
+def set_key() -> int:
+    """Ask for the Gemini key until one works, and save it in .env. Same return codes as check()."""
+    from getpass import getpass
+    from pathlib import Path
+
+    env = Path(__file__).resolve().parent / ".env"
+    print("Copy your key from https://aistudio.google.com/apikey (use the copy button next to it).")
+    for _ in range(5):
+        raw = getpass("Paste the key here with Cmd+V and press Enter (nothing shows while you paste; just Enter to skip): ")
+        if not raw:
+            return 1
+        key, message = key_from_paste(raw)
+        print(message)
+        if not key:
+            continue
+        lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
+        lines = [l for l in lines if not l.startswith("GEMINI_API_KEY=")]
+        env.write_text("\n".join([f"GEMINI_API_KEY={key}", *lines]) + "\n", encoding="utf-8")
+        env.chmod(0o600)
+        os.environ["GEMINI_API_KEY"] = key
+        code = check()
+        if code != 1:
+            return code
+    return 1
 
 
 def check() -> int:
@@ -292,4 +369,7 @@ def check() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(check())   # python llm.py: check the key
+    import sys
+
+    # python llm.py: check the key. python llm.py --set-key: replace it.
+    raise SystemExit(set_key() if "--set-key" in sys.argv else check())

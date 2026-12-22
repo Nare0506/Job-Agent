@@ -28,7 +28,8 @@
     "remote_preference": "Hybrid or Remote",
     "salary_number": "150000",
     "willing_to_travel": "Up to 25%",
-    "on_call": "Yes"
+    "on_call": "Yes",
+    "contract_types": "Open to both W2 contract and corp-to-corp (C2C)"
   },
   "education": {
     "highest_degree": "Bachelor's",

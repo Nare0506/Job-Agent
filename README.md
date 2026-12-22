@@ -25,11 +25,13 @@ job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── dice.py                  # Dice search, through Dice's free public job search service
+├── terminal.py              # Terminal questions that ignore keys pressed too early
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
 ├── mailer.py                # Emails each run's tailored resumes to you (--email)
 ├── deploy/                  # setup_server.sh + ORACLE_CLOUD.md / GOOGLE_CLOUD.md: run it on a cloud server
 ├── applier.py               # browser-use agent (approval gate, or fully automatic with --auto)
+├── gemini_browser.py        # Gemini for the browser agent: waits when it's overloaded, then switches model
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
 ├── portals.py               # Log in to job sites once, then sync your submitted applications
@@ -100,6 +102,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `workplace_types` | `Remote`, `Hybrid`, `On-Site`. Empty = all |
 | `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
+| `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |
 | `easy_apply_only` | `true` = only jobs you apply to on Dice itself |
 | `willing_to_sponsor_only` | `true` = only jobs marked as sponsoring visas (few employers tick it) |
@@ -117,20 +120,27 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
 ```json
 "ai": {"provider": "gemini", "gemini_model": "gemini-3.8-flash",
        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+       "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+       "gemini_browser_model": "gemini-3.6-flash",
+       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
        "claude_model": "claude-opus-5-5", "seconds_between_calls": 6}
 ```
 
 * `"provider": "gemini"` needs `GEMINI_API_KEY` in `.env` (free at https://aistudio.google.com/apikey).
+  `python llm.py` checks the key; `python llm.py --set-key` replaces it.
   Requests are spaced `seconds_between_calls` apart to stay under the free per-minute cap. A
   per-minute limit is waited out; when a model's daily cap is used up, the next model in
   `gemini_fallback_models` takes over; when all are used up, the run stops and the remaining
   jobs are picked up by the next run.
 * `"provider": "claude"` needs `ANTHROPIC_API_KEY` (paid).
 * The provider is used for everything: tailoring, answering application questions, the browser
-  agent that fills in applications (`ai.gemini_browser_model`, default `gemini_model`) and portal
-  sync. Gemini's free daily limit covers a handful of applications a day (each takes 20 to 60
-  steps); when it runs out mid-application, the run stops and that job is tried again first on
-  the next run. Claude is more reliable at filling in forms.
+  agent that fills in applications, and portal sync.
+* Gemini's free daily limits are per model: about 20 requests for a Flash model and 500 for a
+  Flash-Lite one (yours: https://aistudio.google.com/rate-limit). One application takes 20 to 60
+  requests, so each kind of work has its own models: `gemini_scoring_models` rates jobs,
+  `gemini_model` writes resumes and answers questions, and `gemini_browser_model` followed by
+  `gemini_browser_fallback_models` fills in applications. If all run out mid-application, the run
+  stops and that job is tried again first on the next run. Claude is more reliable at filling in forms.
 
 ## Run
 
@@ -341,7 +351,8 @@ real run (not a dry run) tries it first, without searching or tailoring again.
 
 Jobs logged as `ERROR` are not treated as done: the next run scores them again if the
 search returns them. Use `--hours-old` (or the dashboard's Hours old box) to search far
-enough back to find them again. The dashboard shows only the latest row for each job.
+enough back to find them again. A good match whose application broke off once is tried
+before the other jobs. The dashboard shows only the latest row for each job.
 
 If the AI can't be used at all (Claude credit balance too low, bad API key, Gemini's free daily
 limit used up on every model), the run

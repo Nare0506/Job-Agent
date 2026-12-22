@@ -530,15 +530,24 @@
 </div>
 
 <script>
-const TOKEN = {{ token|tojson }};
+let TOKEN = {{ token|tojson }};
 const NAME = {{ name|tojson }};
 const MIN_SCORE = {{ min_score|tojson }};
 const $ = id => document.getElementById(id);
 let jobs = [], sortKey = "date", sortAsc = false, offset = 0, wasRunning = false;
 
-async function post(url, body) {
+// The dashboard makes a new token each time it starts, so a page left open across a restart has an old one.
+async function refreshToken() {
+  const page = await (await fetch("/", { cache: "no-store" })).text();
+  const m = page.match(/^let TOKEN = (".*?");$/m);
+  if (m) TOKEN = JSON.parse(m[1]);
+  return !!m;
+}
+
+async function post(url, body, retry = true) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Dashboard-Token": TOKEN },
                                body: JSON.stringify(body || {}) });
+  if (r.status === 403 && retry && await refreshToken()) return post(url, body, false);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) alert(data.error || `Request failed (${r.status})`);
   return data;

@@ -38,7 +38,7 @@ class FakeTailor:
     fail_scoring: Exception | None = None
     fail_tailoring: Exception | None = None
 
-    def __init__(self, master_resume, model="", backend=None):
+    def __init__(self, master_resume, model="", backend=None, scoring_backend=None):
         self.master_resume = master_resume
 
     def score_job(self, job):
@@ -71,6 +71,7 @@ def pipeline(monkeypatch):
 
     monkeypatch.setattr(main, "Tailor", FakeTailor)
     monkeypatch.setattr(main, "make_backend", lambda cfg: None)
+    monkeypatch.setattr(main, "make_scoring_backend", lambda cfg: None)
     monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: list(ctl.jobs))
     monkeypatch.setattr(main, "apply_to_job", fake_apply)
     monkeypatch.setattr(main, "free_profile", lambda: ctl.profile_busy)
@@ -118,6 +119,14 @@ def test_free_quota_running_out_mid_application_stops_and_keeps_the_job(pipeline
     assert pipeline.applied == [("Alpha", True)]  # Beta was never tried
     assert [i["job_obj"].company for i in main.load_pending()] == ["Alpha"]
     assert log_rows(sandbox) == []
+
+
+def test_overloaded_ai_mid_application_keeps_the_job_for_next_time(pipeline, sandbox):
+    pipeline.jobs = jobs("Alpha", "Beta")
+    pipeline.results = {"Alpha": ("ERROR", "ModelUnavailableError: status_code: 503, high demand")}
+    with pytest.raises(main.FatalAPIError, match="saved"):
+        pipeline.run(auto=True)
+    assert [i["job_obj"].company for i in main.load_pending()] == ["Alpha"] and log_rows(sandbox) == []
 
 
 def test_applying_without_browser_use_stops_before_scoring(pipeline, sandbox, monkeypatch):
@@ -282,3 +291,20 @@ def test_ai_failing_on_every_job_stops_the_run(pipeline, sandbox):
     with pytest.raises(main.FatalAPIError, match="3 jobs in a row.*400 Bad Request"):
         pipeline.run(dry_run=True)
     assert len(log_rows(sandbox)) == 2
+
+
+def test_good_match_that_broke_off_once_goes_first(pipeline, sandbox):
+    first, broken = make_job(company="First", url="https://x.com/1"), make_job(company="Broken", url="https://x.com/2")
+    main.log_application(broken, 10, "ERROR", "Agent crashed")
+    pipeline.jobs = [first, broken]
+    asyncio.run(main.run(args()))
+    assert [c for c, _ in pipeline.applied] == ["Broken", "First"]
+
+
+def test_job_that_keeps_failing_does_not_go_first(pipeline, sandbox):
+    first, broken = make_job(company="First", url="https://x.com/1"), make_job(company="Broken", url="https://x.com/2")
+    for _ in range(2):
+        main.log_application(broken, 10, "ERROR", "Agent crashed")
+    pipeline.jobs = [first, broken]
+    asyncio.run(main.run(args()))
+    assert [c for c, _ in pipeline.applied] == ["First", "Broken"]
