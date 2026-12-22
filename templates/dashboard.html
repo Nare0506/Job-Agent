@@ -294,7 +294,7 @@
   .pill.TAILORED_DRY_RUN { --c: var(--blue); }
   .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
   .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
-  .pill.SKIPPED_LOW_SCORE { --c: var(--slate); }
+  .pill.SKIPPED_LOW_SCORE, .pill.JOB_CLOSED { --c: var(--slate); }
   .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
   .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
   .pill.applied { --c: var(--teal); }
@@ -424,6 +424,7 @@
       <div class="row">
         <span id="status">Idle</span>
         <button class="danger" id="stop" disabled>■ Stop</button>
+        <button id="finish" hidden title="The agent fills in each form again and waits while you log in or solve the CAPTCHA.">Finish jobs that need you</button>
         <button class="primary" id="start">▶ Start run</button>
       </div>
     </div>
@@ -567,7 +568,8 @@ const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
 const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by you", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
-  BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser" };
+  BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
+  JOB_CLOSED: "Job closed" };
 const statusLabel = s => STATUS_LABELS[s] || (s || "").toLowerCase().replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 const stat = (cls, icon, value, label, sub) => el("div", { class: "stat " + cls }, el("i", { text: icon }),
   el("div", {}, el("b", { text: String(value) }), el("span", { text: label }), sub ? el("small", { text: sub }) : null));
@@ -611,6 +613,7 @@ async function loadJobs() {
 
 const SUBMITTED = j => j.status === "SUBMITTED";
 const ATTENTION = j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
+const FINISHABLE = j => ["BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED"].includes(j.status) && !!j.resume_pdf;
 const TAILORED = j => !!j.resume_pdf || ["TAILORED_DRY_RUN", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
   "LOGIN_REQUIRED", "BLOCKED", "RETRY_BROWSER", "SUBMITTED_WITHOUT_APPROVAL"].includes(j.status);
 
@@ -639,6 +642,9 @@ function renderStats() {
     ["g5", "🌐", pa.apps.length, "On your job sites", `${Object.keys(pa.state || {}).length} sites synced`],
     ["g6", "⚠️", jobs.filter(ATTENTION).length, "Needs attention", "Errors, logins, unconfirmed"],
   ];
+  const waiting = jobs.filter(FINISHABLE).length;
+  $("finish").hidden = !waiting;
+  $("finish").textContent = `Finish ${waiting} that need${waiting === 1 ? "s" : ""} you`;
   $("stats").replaceChildren(...items.map(([g, icon, v, l, sub]) => stat(g, icon, v, l, sub)));
   renderCharts(scored, strong, submitted);
 }
@@ -822,6 +828,10 @@ $("start").onclick = async () => {
                             : "Start a real run? A browser will open to fill applications. You'll still approve each Submit here.")) return;
   const r = await post("/api/run", { dry_run: dry, auto, max_apps: Number($("maxApps").value) || 0, yes: $("skipAsk").checked,
                                       hours_old: Number($("hoursOld").value) || 0 });
+  if (r.ok) { offset = 0; $("out").textContent = ""; poll(); }
+};
+$("finish").onclick = async () => {
+  const r = await post("/api/run", { finish: true });
   if (r.ok) { offset = 0; $("out").textContent = ""; poll(); }
 };
 $("stop").onclick = () => post("/api/run/stop");

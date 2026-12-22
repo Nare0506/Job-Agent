@@ -91,3 +91,16 @@ def describe(url: str, apply_url: str | None = "", site: str = "") -> dict:
                 "though the company site may ask you to create an account.")
     return {"site": key, "site_name": name, "apply_where": where, "needs_login": needs_login,
             "logged_in": logged_in, "hint": hint}
+
+
+def split_notes(notes: str) -> tuple[str, str, str]:
+    """Notes look like 'PDF: x.pdf | Reason: ... | agent notes' (older rows: just 'PDF: x.pdf')."""
+    pdf, reason, rest = "", "", []
+    for part in notes.split(" | "):
+        if part.startswith("PDF: ") and not pdf:
+            pdf = part[5:].strip()
+        elif part.startswith("Reason: ") and not reason:
+            reason = part[8:].strip()
+        else:
+            rest.append(part)
+    return pdf, reason, " | ".join(rest).strip()

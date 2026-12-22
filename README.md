@@ -224,7 +224,10 @@ needs to be at the keyboard: there is no per-job prompt, the agent answers every
 itself, and it submits without waiting for approval. Anything only a person can do (a login
 wall, a CAPTCHA, a site that makes you create an account) ends that application as `BLOCKED`
 or `LOGIN_REQUIRED`, and the run moves on to the next job. `python main.py --report` lists
-those under "Need you today" with their links, so you can finish them by hand.
+those under "Need you today" with their links and the reason. To finish them, run
+`python main.py --finish` (or press "Finish … that need you" on the dashboard): the agent fills in
+each form again with the same PDFs and waits while you log in or solve the CAPTCHA in the browser
+window. An application that crashed before Submit is tried once more by the next run.
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),
@@ -376,7 +379,7 @@ GitHub runs them on every push and pull request.
 
 ## Log statuses
 
-`SUBMITTED`, `NOT_SUBMITTED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
+`SUBMITTED`, `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
 was seen; check by hand), `ALREADY_APPLIED`, `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
 `SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
 happen; means the model broke the rule).

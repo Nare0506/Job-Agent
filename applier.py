@@ -54,7 +54,7 @@ RETRY_BROWSER = "RETRY_BROWSER"
 class ApplicationOutcome(BaseModel):
     """What the browser agent reports back when it finishes."""
 
-    status: Literal["submitted", "not_submitted", "login_required", "blocked", "error"]
+    status: Literal["submitted", "not_submitted", "login_required", "blocked", "job_closed", "error"]
     notes: str
 
 
@@ -145,8 +145,8 @@ def _task_prompt(job: Job, profile: dict, resume_pdf: Path, cover_letter_pdf: Pa
 - Nobody is at the keyboard. Make every decision yourself: answer from the profile, and for any
   other question call answer_question and use its answer. Never stop to wait for a person.
 - If you hit something only a person can do (a login wall, a CAPTCHA you can't pass, an account
-  that must be created), finish right away with status 'login_required' or 'blocked' and say what
-  it was in notes. Don't loop: if the same page fails 3 times, finish with 'blocked'."""
+  that must be created), finish right away with status 'login_required' or 'blocked'. Start notes
+  with the exact cause: the site, and the page, field or question that stopped you. Don't loop: if the same page fails 3 times, finish with 'blocked'."""
     else:
         nobody = """
 - For a login wall or CAPTCHA, call ask_human. If the human cannot help, finish with status
@@ -187,6 +187,13 @@ Hard rules:
 - Never invent answers yourself. A question the profile answers directly: use the profile. Any
   other question (screening, years with a skill, yes/no, dropdown, free text): call
   answer_question and enter what it returns. Optional questions may be left blank.{nobody}
+- If the site offers a way to apply without an account ("Apply as guest", "Continue without an
+  account", "Apply manually"), use it before you treat a page as a login wall. A cookie banner or
+  pop-up is not a blocker: close it.
+- If the job is closed, expired or no longer accepts applications, finish with status 'job_closed'.
+- After you click Submit, wait for the page to change. If it shows errors on fields instead of a
+  confirmation, the application was not sent: fix those fields and click Submit again (at most twice;
+  no new approval is needed). Never click Submit again when you are not sure it failed.
 - If the site emails a verification / security code, call get_email_verification_code.
 - If the page says you already applied to this job, finish with status 'not_submitted' and
   notes starting with 'ALREADY_APPLIED'.
@@ -221,7 +228,7 @@ async def apply_to_job(
 ) -> tuple[str, str]:
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
-    SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, ERROR, APPROVED_UNCONFIRMED,
+    SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, JOB_CLOSED, ERROR, APPROVED_UNCONFIRMED,
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     """
     state = {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
@@ -280,6 +287,9 @@ async def apply_to_job(
     status = outcome.status.upper()
     if outcome.notes.strip().upper().startswith("ALREADY_APPLIED") and status != "SUBMITTED":
         return "ALREADY_APPLIED", outcome.notes
+    if auto and status == "SUBMITTED" and not state["approval_requested"]:
+        # Unattended runs approve every application, so forgetting to ask changes nothing.
+        return "SUBMITTED", outcome.notes
     # Reconcile what the model says with what the human actually decided.
     if status == "SUBMITTED" and not state["approved"]:
         logger.error("Agent reported a submission without human approval!")

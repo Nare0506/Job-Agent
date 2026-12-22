@@ -224,3 +224,11 @@ def test_busy_profile_means_retry(run_apply, monkeypatch):
 
 def test_stopping_after_approval_is_never_an_error_that_gets_retried(run_apply):
     assert run_apply(fake_agent(None, approve=True))[0] == "APPROVED_UNCONFIRMED"
+
+
+def test_unattended_run_that_forgot_to_ask_is_still_submitted(run_apply):
+    assert run_apply(fake_agent(outcome("submitted"), approve=None), auto=True)[0] == "SUBMITTED"
+
+
+def test_closed_job_is_not_something_you_must_do(run_apply):
+    assert run_apply(fake_agent(outcome("job_closed", "expired"), approve=None), auto=True)[0] == "JOB_CLOSED"
