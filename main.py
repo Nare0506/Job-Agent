@@ -201,6 +201,23 @@ def save_queue(items: list[dict]) -> None:
     tmp.replace(QUEUE_PATH)
 
 
+def mark_applied(company: str) -> int:
+    """You sent an application by hand: note it, so that no run applies to that job again. Returns how many jobs."""
+    queue, pending = load_queue(), load_pending()
+    found = {i["job_obj"].key: i for i in [*queue, *pending] if company.strip().lower() in i["job_obj"].company.lower()}
+    if len(found) != 1:
+        print(f"{len(found)} waiting jobs match \"{company}\"." + (" Type more of the name." if found else ""))
+        for i in found.values():
+            print(f"   {i['job_obj'].company} - {i['job_obj'].title}")
+        return 0
+    (key, item), = found.items()
+    log_application(item["job_obj"], item["score"] if item["score"] is not None else "", "SUBMITTED", "You submitted it by hand")
+    save_queue([i for i in queue if i["job_obj"].key != key])
+    save_pending([i for i in pending if i["job_obj"].key != key])
+    print(f"Noted as submitted by you: {item['job_obj'].title} @ {item['job_obj'].company}")
+    return 1
+
+
 def drop_old_resume_work(resume_print: str, full_print: str) -> int:
     """After the master resume (or, for PDFs, the profile) changed: score queued jobs again, and put jobs whose PDFs
     were made from the old one back in the queue so that new PDFs are made. Returns how many jobs that affects."""
@@ -781,6 +798,8 @@ def main() -> None:
                         help="Go through the jobs that needed you (login, CAPTCHA), with the agent filling in the forms")
     parser.add_argument("--label", default="", help="Name for this run in runs_log.csv, e.g. 04:00")
     parser.add_argument("--report", action="store_true", help="Show how many applications were submitted, then exit")
+    parser.add_argument("--applied", metavar="COMPANY",
+                        help="Note that you submitted a waiting job by hand, so that it isn't sent again, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     if args.tailor_only:
@@ -790,6 +809,9 @@ def main() -> None:
     load_dotenv(BASE_DIR / ".env")
     if args.report:
         report()
+        return
+    if args.applied:
+        mark_applied(args.applied)
         return
 
     logging.basicConfig(

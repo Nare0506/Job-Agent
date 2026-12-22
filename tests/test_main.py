@@ -453,3 +453,15 @@ def test_finish_makes_a_new_resume_after_a_change_or_leaves_the_job_to_you(pipel
     details.write_text(saved)
     pipeline.run(finish=True)
     assert pipeline.applied == [("Wall", False)] and pdf.read_bytes() != b"old resume"
+
+
+def test_job_you_submitted_by_hand_is_not_tried_again(tmp_path):
+    a, b = make_job(company="Aroha Technologies", url="https://x.com/1"), make_job(company="Acme", url="https://x.com/2")
+    for name in ("r.pdf", "c.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF")
+    main.remember_pending(a, 8, "", tmp_path / "r.pdf", tmp_path / "c.pdf", "")
+    main.save_queue([{"job_obj": j, "score": 7, "reasoning": "", "added": "2999-01-01 00:00"} for j in (a, b)])
+    assert main.mark_applied("nobody") == 0 and len(main.load_pending()) == 1
+    assert main.mark_applied("aroha") == 1
+    assert main.load_pending() == [] and [i["job_obj"].company for i in main.load_queue()] == ["Acme"]
+    assert "https://x.com/1" in main.LOG_PATH.read_text() and "SUBMITTED" in main.LOG_PATH.read_text()

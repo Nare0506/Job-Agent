@@ -68,7 +68,7 @@ def walk(tmp_path, monkeypatch):
                     await route.fulfill(body=html, content_type="text/html")
 
                 await page.route("**/*", serve)
-                result = await dice_form.walk(page, url, resume, cover, answer, lambda s: approve)
+                result = await dice_form.walk(page, url, resume, cover, answer, approve if callable(approve) else lambda s: approve)
                 state = await page.evaluate("() => ({sent: (window.sent || []).length, kept: window.kept || {}})")
                 await browser.close()
                 return result, state
@@ -158,6 +158,22 @@ def test_old_resume_on_the_review_page_is_never_sent(walk):
     steps = (PREFILLED, FILE_STEP.format("Resume", "resume", BUTTON, 3), "", PREFILLED, DONE)
     result, state = walk(site(*steps))
     assert result is None and state["sent"] == 0
+
+
+def test_submit_clicked_by_hand_during_the_question(walk):
+    html = site(RESUME, REVIEW, "", DONE).replace("setTimeout(() => go(0), 300);",
+        "setTimeout(() => go(0), 300); const step = go; go = n => { step(n); if (n === 1) setTimeout(() => { sent.push(1); go(3); }, 3000); };")
+    import time
+    result, state = walk(html, approve=lambda s: time.sleep(4) or True)
+    assert result[0] == "SUBMITTED" and "yourself" in result[1] and state["sent"] == 1
+
+
+def test_trouble_while_closing_does_not_hide_the_result(monkeypatch):
+    class Context:
+        async def close(self):
+            raise RuntimeError("Target closed")
+
+    asyncio.run(dice_form._close(Context()))
 
 
 def test_not_approved_is_not_sent(walk):

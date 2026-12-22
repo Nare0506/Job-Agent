@@ -24,6 +24,8 @@ portal_sync_state.json
 
 # Jobs whose browser never opened, retried on the next run
 pending_applications.json
+submit_started.json
+submit_started.tmp
 job_queue.json
 job_queue.tmp
 applications_log.tmp

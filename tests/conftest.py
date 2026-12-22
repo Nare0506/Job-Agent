@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import ai_costs  # noqa: E402
+import applier  # noqa: E402
 import answers  # noqa: E402
 import browser_profile  # noqa: E402
 import dashboard  # noqa: E402
@@ -70,6 +71,7 @@ def sandbox(tmp_path, monkeypatch):
         monkeypatch.setattr(mod, "BASE_DIR", tmp_path)
     monkeypatch.setattr(ai_costs, "USAGE_PATH", tmp_path / "ai_usage.csv")
     monkeypatch.setattr(ai_costs, "current_job", "")
+    monkeypatch.setattr(applier, "STARTED_PATH", tmp_path / "submit_started.json")
     monkeypatch.setattr(main, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(main, "LOG_PATH", tmp_path / "applications_log.csv")
     monkeypatch.setattr(main, "PENDING_PATH", tmp_path / "pending_applications.json")

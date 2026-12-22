@@ -47,6 +47,7 @@ UPLOAD_COVER = re.compile(r"(?:upload|add|attach|replace).{0,12}cover letter", r
 MAX_PAGES = 14
 WAIT_MS = 60_000        # the free server is slow, so waits are long
 READ_SECONDS = 90
+CLOSE_SECONDS = 30
 CONFIRM_SECONDS = 90
 
 # Every question on the page with its label. Each field gets a data-ja number so it can be found again.
@@ -160,7 +161,7 @@ async def _add_cover(page, pdf: Path, same_page: bool) -> bool:
     """Upload the cover letter. False if this page has no place for it."""
     done = await _upload(page, UPLOAD_COVER, pdf)
     if not done and not same_page:   # on the resume's own page a lone file box is the resume's
-        titles = " ".join(await page.locator("main h1, main h2, main h3, main legend").all_inner_texts())
+        titles = " ".join(await page.locator("h1, h2, h3, legend").all_inner_texts())
         if re.search(r"cover letter", titles, re.I) and await _button(page, SUBMIT) is None:
             boxes = page.locator("input[type=file]")
             done = await _upload(page, REPLACE, pdf)
@@ -288,6 +289,9 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 except Exception as exc:   # the cover letter is optional, so go on without it
                     cover_failed = True
                     await _describe(page, f"cover letter not added: {type(exc).__name__}")
+                if cover_opened and not cover_added and not cover_failed and await _button(page, SUBMIT) is None:
+                    cover_failed = True
+                    await _describe(page, "cover letter not added: no place for it on its step")
             for field in await _read(page, _FIELDS_JS):
                 await _fill(page, field, answer)
             submit = await _button(page, SUBMIT)
@@ -305,6 +309,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
             if not cover_added and not cover_failed and not cover_opened:
                 cover_opened = True
                 if await _open_step(page, COVER_STEP):
+                    await _wait_for(page, WAIT_MS // 2, UPLOAD_COVER, REPLACE)
                     continue
             text = await _text(page)
             if FILE_NAME.search(text) and resume_pdf.name not in text:
@@ -312,7 +317,10 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
             if not cover_added and re.search(r"cover letter\s*\*", text, re.I):
                 raise NotRecognised("the cover letter is required and could not be added")
             note = "cover letter added" if cover_added else "without a cover letter"
-            if not approve(f"Dice form filled in with {resume_pdf.name}" + f" ({note})"):
+            approved = approve(f"Dice form filled in with {resume_pdf.name}" + f" ({note})")
+            if DONE.search(await _text(page)):   # Submit was clicked in the window during the question
+                return "SUBMITTED", f"You clicked Submit yourself, and Dice confirmed the application ({note})"
+            if not approved:
                 return "NOT_SUBMITTED", "You did not approve it"
             clicked = True
             await submit.click()
@@ -373,6 +381,7 @@ async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path, answer, app
     from playwright.async_api import async_playwright
 
     print("   Filling in Dice's form (no AI requests except for new questions)", flush=True)
+    result = None
     async with async_playwright() as p:
         context = await p.chromium.launch_persistent_context(
             str(profile), executable_path=executable, headless=headless, no_viewport=True,
@@ -380,6 +389,15 @@ async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path, answer, app
                   *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])])
         try:
             page = context.pages[0] if context.pages else await context.new_page()
-            return await walk(page, url, resume_pdf, cover_pdf, answer, approve)
+            result = await walk(page, url, resume_pdf, cover_pdf, answer, approve)
         finally:
-            await context.close()
+            await _close(context)
+        return result
+
+
+async def _close(context) -> None:
+    """Trouble while closing must never hide the result: the job would be applied to a second time."""
+    try:
+        await asyncio.wait_for(context.close(), CLOSE_SECONDS)
+    except Exception as exc:
+        logger.warning("Dice form: the browser did not close by itself (%s)", type(exc).__name__)

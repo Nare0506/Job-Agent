@@ -52,6 +52,28 @@ logger = logging.getLogger(__name__)
 # its PDFs) and tries it again first thing on the next run, instead of counting it as done.
 RETRY_BROWSER = "RETRY_BROWSER"
 
+# Jobs whose Submit was approved but that have no result yet. If a run is killed in between, the job is still
+# here on the next run and is not applied to a second time.
+STARTED_PATH = Path(__file__).resolve().parent / "submit_started.json"
+
+
+def _started() -> dict:
+    try:
+        return dict(json.loads(STARTED_PATH.read_text(encoding="utf-8")))
+    except Exception:
+        return {}
+
+
+def _mark_started(job: Job, started: bool) -> None:
+    jobs = _started()
+    if started:
+        jobs[job.key] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    elif jobs.pop(job.key, None) is None:
+        return
+    tmp = STARTED_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(jobs, indent=1), encoding="utf-8")
+    tmp.replace(STARTED_PATH)
+
 
 class ApplicationOutcome(BaseModel):
     """What the browser agent reports back when it finishes."""
@@ -67,7 +89,7 @@ def _prompt_terminal(banner: str, question: str) -> str:
     return ask("> ")
 
 
-def _build_tools(state: dict, desk: AnswerDesk, auto: bool) -> Tools:
+def _build_tools(state: dict, desk: AnswerDesk, auto: bool, job: Job | None = None) -> Tools:
     """Custom actions the browser agent can call. `state` records the submit decision."""
     tools = Tools()
 
@@ -90,6 +112,8 @@ def _build_tools(state: dict, desk: AnswerDesk, auto: bool) -> Tools:
             )
             state["approved"] = answer.lower() in {"y", "yes"}
         if state["approved"]:
+            if job:
+                _mark_started(job, True)
             return ("APPROVED. Click the final Submit button now, then confirm the page shows a "
                     "submission confirmation. If the site then asks for an emailed security code, "
                     "call get_email_verification_code, enter it and submit again.")
@@ -234,7 +258,18 @@ def _stopped_early(state: dict, notes: str) -> tuple[str, str]:
     return "ERROR", notes
 
 
-async def apply_to_job(
+async def apply_to_job(job: Job, *args, **kwargs) -> tuple[str, str]:
+    """Apply to one job, see _apply. A job whose Submit was already approved in a run that was cut off is not sent again."""
+    if when := _started().get(job.key):
+        _mark_started(job, False)
+        return "APPROVED_UNCONFIRMED", (f"The run of {when} was cut off right after Submit was approved. "
+                                        "Check by hand whether it went through.")
+    result = await _apply(job, *args, **kwargs)
+    _mark_started(job, False)
+    return result
+
+
+async def _apply(
     job: Job,
     profile: dict,
     resume_pdf: Path,
@@ -269,11 +304,16 @@ async def apply_to_job(
         return RETRY_BROWSER, busy
     if use_dice_form and dice_form.form_url(job):
         def approve(summary: str) -> bool:
+            state["approval_requested"] = True
             if auto:
                 print(f"\n   Auto mode: submitting. {summary}", flush=True)
-                return True
-            return _prompt_terminal("READY TO SUBMIT - review the browser window now",
+                state["approved"] = True
+            else:
+                state["approved"] = _prompt_terminal("READY TO SUBMIT - review the browser window now",
                                     f"{summary}\n\nType 'y' to SUBMIT, or anything else to abort:").lower() in {"y", "yes"}
+            if state["approved"]:
+                _mark_started(job, True)
+            return state["approved"]
         try:
             done = await dice_form.apply_on_dice(job, resume_pdf, cover_letter_pdf, desk.answer, approve,
                                                  profile_dir(), browser_executable(), headless)
@@ -282,6 +322,12 @@ async def apply_to_job(
             done = None
         if done:
             return done
+        if state["approval_requested"]:   # never let the agent send what may already be sent
+            state["approved"] = True
+            return _stopped_early(state, "The Dice form stopped without a result.")
+        busy = free_profile()   # the agent needs the profile, so the form's browser must be gone
+        if busy:
+            return RETRY_BROWSER, busy
     browser = None
     try:
         browser = Browser(
@@ -305,7 +351,7 @@ async def apply_to_job(
         task=_task_prompt(job, profile, resume_pdf, cover_letter_pdf, cover_letter_text, auto),
         llm=PatientChatGoogle([model, *(fallback_models or [])], monthly_budget) if provider == "gemini" else ChatAnthropic(model),
         browser=browser,
-        tools=_build_tools(state, desk, auto),
+        tools=_build_tools(state, desk, auto, job),
         output_model_schema=ApplicationOutcome,
         judge=False,  # skip the extra "did it succeed?" LLM pass; we reconcile status ourselves
     )

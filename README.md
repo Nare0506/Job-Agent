@@ -248,6 +248,8 @@ window. An application that crashed or ran out of steps before Submit is tried o
 (`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
 that was cut off is started once more, and `--report` says so. A scheduled run that writes nothing to
 its log for 30 minutes is ended and started once more; one that takes 5¾ hours is ended.
+If a run is cut off after Submit was approved, that job is marked `APPROVED_UNCONFIRMED` and is not sent again.
+If you submit a waiting job by hand, tell the agent with `python main.py --applied "Company name"`.
 
 **Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
 matches first. Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the

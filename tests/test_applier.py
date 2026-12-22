@@ -252,3 +252,56 @@ def test_dice_jobs_start_at_the_application_form(profile, tmp_path):
     prompt = lambda job: _task_prompt(job, profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "letter", True)
     assert "https://www.dice.com/job-applications/b693c5c1-4035-44be-8ed2-a22b83686155/wizard" in prompt(dice)
     assert "About Dice" not in prompt(make_job(url="https://indeed.com/1", apply_url="https://acme.com/1"))
+
+
+# ---- nothing is sent twice ---------------------------------------------------------------
+@pytest.fixture
+def dice_script(monkeypatch):
+    """The Dice form script with its browser replaced. `then` is what happens after Submit was approved."""
+    monkeypatch.setattr(applier.dice_form, "form_url", lambda job: "https://www.dice.com/job-applications/x/wizard")
+
+    def setup(then, ask=True):
+        async def fake(job, resume, cover, answer, approve, *rest):
+            if ask:
+                approve("summary")
+            if isinstance(then, BaseException):
+                raise then
+            return then
+        monkeypatch.setattr(applier.dice_form, "apply_on_dice", fake)
+    return setup
+
+
+@pytest.mark.parametrize("then", [RuntimeError("Target closed"), None])
+@pytest.mark.parametrize("auto", [True, False])
+def test_approved_dice_form_is_never_handed_to_the_agent(run_apply, dice_script, then, auto):
+    dice_script(then)
+    status, _ = run_apply(fake_agent(outcome("submitted"), approve=True), auto=auto)
+    assert status == "APPROVED_UNCONFIRMED" and FakeBrowser.instances == []
+
+
+def test_dice_form_that_stops_before_submit_goes_to_the_agent(run_apply, dice_script):
+    dice_script(RuntimeError("no browser"), ask=False)
+    assert run_apply(fake_agent(outcome("submitted"), approve=True))[0] == "SUBMITTED"
+
+
+def test_agent_waits_until_the_forms_browser_is_gone(run_apply, dice_script, monkeypatch):
+    dice_script(None, ask=False)
+    answers_ = iter([None, "still open"])
+    monkeypatch.setattr(applier, "free_profile", lambda: next(answers_))
+    assert run_apply(fake_agent(outcome("submitted"))) == (RETRY_BROWSER, "still open")
+    assert FakeBrowser.instances == []
+
+
+def test_run_that_was_killed_after_approval_does_not_send_the_job_again(run_apply, dice_script):
+    dice_script(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        run_apply(fake_agent(outcome("submitted")))
+    dice_script(("SUBMITTED", "twice"))
+    status, notes = run_apply(fake_agent(outcome("submitted")))
+    assert status == "APPROVED_UNCONFIRMED" and "cut off" in notes
+    assert run_apply(fake_agent(outcome("submitted")))[0] == "SUBMITTED"   # you asked for it again after checking
+
+
+def test_finished_applications_leave_no_mark(run_apply):
+    run_apply(fake_agent(outcome("submitted"), approve=True))
+    assert applier._started() == {}
