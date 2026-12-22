@@ -110,6 +110,41 @@ def test_anything_unknown_is_left_to_the_browser_agent_before_submit(walk, steps
     assert "buttons" in dice_form.LOG_FILE.read_text()
 
 
+# As on the real form on Dec 22: it opens on the review page, filled in from the Dice account.
+STEP = "<button aria-label='Set application wizard to step {}' onclick='go({})'></button>"
+PREFILLED = ("<h1>Review your application</h1><h3>Resume *</h3>" + STEP.format("resume", 1) + "<p id=name>Old_Resume.pdf</p>"
+             "<h3>Cover Letter</h3>" + STEP.format("cover letter", 2) + "<h3>Work Authorization *</h3><p>US</p>"
+             "<button>Back</button><button onclick='sent.push(1); go(4)'>Submit</button>")
+FILE_STEP = """<h1>{0}</h1><p id=file></p><input type=file id=f style="display:none"
+ onchange="window.{1} = this.files[0].name; document.getElementById('file').textContent = {1}">{2}<button onclick="go({3})">Next</button>"""
+BUTTON = "<button onclick='f.click()'>Replace</button>"
+MENU = """<button aria-label="File options" onclick="m.style.display='block'"></button>
+<div role=menu id=m style="display:none"><div role=menuitem onclick="f.click()">Replace</div></div>"""
+AFTER = PREFILLED.replace("Old_Resume.pdf", "Jane_Doe_Resume.pdf")
+
+
+@pytest.mark.parametrize("control", [BUTTON, MENU, ""])
+@pytest.mark.parametrize("after_resume", [2, 3])   # Next goes to the cover letter, or straight back to the review
+def test_form_that_opens_on_the_review_page_gets_the_new_resume(walk, control, after_resume):
+    steps = (PREFILLED, FILE_STEP.format("Resume", "resume", control, after_resume),
+             FILE_STEP.format("Cover Letter", "cover", control, 3), AFTER, DONE)
+    result, state = walk(site(*steps))
+    assert result == ("SUBMITTED", "Dice confirmed the application (cover letter added)") and state["sent"] == 1
+
+
+def test_cover_letter_that_cannot_be_added_does_not_stop_the_application(walk):
+    steps = (PREFILLED, FILE_STEP.format("Resume", "resume", BUTTON, 3), "<h1>Cover Letter</h1><button onclick='go(3)'>Next</button>",
+             AFTER, DONE)
+    result, state = walk(site(*steps))
+    assert result[0] == "SUBMITTED" and "without a cover letter" in result[1] and state["sent"] == 1
+
+
+def test_old_resume_on_the_review_page_is_never_sent(walk):
+    steps = (PREFILLED, FILE_STEP.format("Resume", "resume", BUTTON, 3), "", PREFILLED, DONE)
+    result, state = walk(site(*steps))
+    assert result is None and state["sent"] == 0
+
+
 def test_not_approved_is_not_sent(walk):
     result, state = walk(site(RESUME, REVIEW, "", DONE), approve=False)
     assert result[0] == "NOT_SUBMITTED" and state["sent"] == 0

@@ -1,8 +1,9 @@
 """
 dice_form.py - Fills in Dice's own application form without AI requests.
 
-Dice's form is short: resume and cover letter, sometimes a page of questions, then Submit. A script does
-that in a minute or two, where the browser agent needs dozens of Gemini requests. Questions go to answers.py,
+Dice's form is short: resume and cover letter, sometimes a page of questions, then Submit. When the Dice
+account already has everything, the form opens on its last page, "Review your application", with the account's
+resume; the script then goes back to the resume step first. It takes a minute or two, where the browser agent needs dozens of Gemini requests. Questions go to answers.py,
 which reuses the answers it has saved.
 
 The script only goes on while it recognises everything on the page. If it doesn't, it stops BEFORE Submit,
@@ -33,10 +34,15 @@ ALREADY = re.compile(r"you(?:'ve|’ve| have)? already applied|already applied (
 CLOSED = re.compile(r"no longer (?:accepting|available|active)|job (?:has )?(?:expired|been closed|is closed)|position (?:has been )?filled", re.I)
 SUBMIT = re.compile(r"^\s*submit(?: (?:my |your )?application)?\s*$", re.I)
 NEXT = re.compile(r"^\s*(?:next|continue|save (?:and|&) continue|review)\s*$", re.I)
-REPLACE = re.compile(r"^\s*(?:replace|change|upload|upload (?:a )?(?:new |different )?(?:resume|file)|replace resume|change resume)\s*$", re.I)
+SAVE = re.compile(r"^\s*(?:save|save changes|done|update)\s*$", re.I)
+REPLACE = re.compile(r"^\s*(?:replace|change|upload|(?:replace|change|upload|add|attach) (?:an? |your |the )?(?:new |different |another )?(?:resume|file))\s*$", re.I)
+FILE_MENU = re.compile(r"^\s*(?:more|options|(?:more|file|resume|document) (?:options|actions|menu))\s*$", re.I)
+RESUME_STEP = re.compile(r"\bstep (?:to )?resume\s*$|^\s*edit resume\s*$", re.I)
+COVER_STEP = re.compile(r"\bstep (?:to )?cover letter\s*$|^\s*edit cover letter\s*$", re.I)
+FILE_NAME = re.compile(r"\.(?:pdf|docx?|rtf)\b", re.I)
 UPLOAD_COVER = re.compile(r"(?:upload|add|attach|replace).{0,12}cover letter", re.I)
 
-MAX_PAGES = 8
+MAX_PAGES = 14
 WAIT_MS = 20_000
 CONFIRM_SECONDS = 45
 
@@ -95,7 +101,7 @@ async def _text(page) -> str:
 
 
 async def _button(page, pattern: re.Pattern):
-    for role in ("button", "link"):
+    for role in ("button", "link", "menuitem"):
         for item in await page.get_by_role(role, name=pattern).all():
             if await item.is_visible() and await item.is_enabled():
                 return item
@@ -126,6 +132,10 @@ async def _add_resume(page, pdf: Path) -> bool:
     text = await _text(page)
     boxes = page.locator("input[type=file]")
     done = await _upload(page, REPLACE, pdf)
+    if not done and await _button(page, SUBMIT) is None and (menu := await _button(page, FILE_MENU)):
+        await menu.click()   # "Replace" can be in the file's menu
+        await page.wait_for_timeout(500)
+        done = await _upload(page, REPLACE, pdf)
     if not done and await boxes.count() == 1 and "resume" in text.lower():
         await boxes.first.set_input_files(str(pdf))
         done = True
@@ -136,6 +146,35 @@ async def _add_resume(page, pdf: Path) -> bool:
             raise NotRecognised("the uploaded resume's name did not show up") from None
         await page.wait_for_timeout(1500)
     return done
+
+
+async def _add_cover(page, pdf: Path, same_page: bool) -> bool:
+    """Upload the cover letter. False if this page has no place for it."""
+    done = await _upload(page, UPLOAD_COVER, pdf)
+    if not done and not same_page:   # on the resume's own page a lone file box is the resume's
+        titles = " ".join(await page.locator("main h1, main h2, main h3, main legend").all_inner_texts())
+        if re.search(r"cover letter", titles, re.I) and await _button(page, SUBMIT) is None:
+            boxes = page.locator("input[type=file]")
+            done = await _upload(page, REPLACE, pdf)
+            if not done and await boxes.count() == 1:
+                await boxes.first.set_input_files(str(pdf))
+                done = True
+    if done:
+        await page.get_by_text(pdf.name).first.wait_for(timeout=WAIT_MS)
+        await page.wait_for_timeout(1500)
+    return done
+
+
+async def _open_step(page, pattern: re.Pattern) -> bool:
+    """From the review page, go back to one step. False if there is no button for it."""
+    button = await _button(page, pattern)
+    if button is None:
+        return False
+    before = await _text(page)
+    await button.click()
+    if not await _changed(page, before):
+        raise NotRecognised("the button for a step did not open it")
+    return True
 
 
 async def _fill(page, field: dict, answer: Callable[[str, str, str], str]) -> None:
@@ -197,11 +236,10 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                approve: Callable[[str], bool]) -> tuple[str, str] | None:
     """Fill in and submit one form. Returns (status, notes), or None when the browser agent should do it."""
     clicked = False
-    notes: list[str] = []
     passed: list[str] = []   # pages without a place for the resume
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-        resume_added = False
+        resume_added = resume_opened = cover_added = cover_opened = cover_failed = False
         for _ in range(MAX_PAGES):
             await _settle(page)
             text = await _text(page)
@@ -213,22 +251,26 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 return "JOB_CLOSED", "Dice says the job is closed"
             if "/job-applications/" not in page.url:
                 raise NotRecognised("the application opens on another page")
+            same_page = not resume_added
             if not resume_added:
                 resume_added = await _add_resume(page, resume_pdf)
-                if not resume_added:   # noted only if the form is handed over
-                    passed.append(await _snapshot(page))
-                if resume_added:
-                    try:
-                        if await _upload(page, UPLOAD_COVER, cover_pdf):
-                            await page.get_by_text(cover_pdf.name).first.wait_for(timeout=WAIT_MS)
-                            notes.append("cover letter added")
-                    except Exception as exc:
-                        raise NotRecognised(f"the cover letter upload: {type(exc).__name__}") from None
+                if not resume_added:
+                    passed.append(await _snapshot(page))   # noted only if the form is handed over
+                    if await _button(page, SUBMIT) and not resume_opened:
+                        resume_opened = True
+                        if await _open_step(page, RESUME_STEP):
+                            continue
+            if resume_added and not cover_added and not cover_failed:
+                try:
+                    cover_added = await _add_cover(page, cover_pdf, same_page)
+                except Exception as exc:   # the cover letter is optional, so go on without it
+                    cover_failed = True
+                    await _describe(page, f"cover letter not added: {type(exc).__name__}")
             for field in await page.evaluate(_FIELDS_JS):
                 await _fill(page, field, answer)
             submit = await _button(page, SUBMIT)
             if submit is None:
-                button = await _button(page, NEXT)
+                button = await _button(page, NEXT) or await _button(page, SAVE)
                 if button is None:
                     raise NotRecognised("no Next or Submit button")
                 before = await _text(page)
@@ -238,7 +280,17 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 continue
             if not resume_added:
                 raise NotRecognised("Submit came before a place for the resume")
-            if not approve(f"Dice form filled in with {resume_pdf.name}" + (f" ({', '.join(notes)})" if notes else "")):
+            if not cover_added and not cover_failed and not cover_opened:
+                cover_opened = True
+                if await _open_step(page, COVER_STEP):
+                    continue
+            text = await _text(page)
+            if FILE_NAME.search(text) and resume_pdf.name not in text:
+                raise NotRecognised("the review page shows another resume")
+            if not cover_added and re.search(r"cover letter\s*\*", text, re.I):
+                raise NotRecognised("the cover letter is required and could not be added")
+            note = "cover letter added" if cover_added else "without a cover letter"
+            if not approve(f"Dice form filled in with {resume_pdf.name}" + f" ({note})"):
                 return "NOT_SUBMITTED", "You did not approve it"
             clicked = True
             await submit.click()
@@ -246,7 +298,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path, answer: Callab
                 await page.wait_for_timeout(1000)
                 try:
                     if DONE.search(await _text(page)):
-                        return "SUBMITTED", "Dice confirmed the application" + (f" ({', '.join(notes)})" if notes else "")
+                        return "SUBMITTED", f"Dice confirmed the application ({note})"
                 except Exception:   # the page is changing
                     continue
             await _describe(page, "no confirmation after Submit")
@@ -268,7 +320,7 @@ async def _settle(page) -> None:
     except Exception:
         pass
     for _ in range(20):
-        if await _button(page, SUBMIT) or await _button(page, NEXT) or "/job-applications/" not in page.url:
+        if await _button(page, SUBMIT) or await _button(page, NEXT) or await _button(page, SAVE) or "/job-applications/" not in page.url:
             return
         text = await _text(page)
         if ALREADY.search(text) or CLOSED.search(text):
