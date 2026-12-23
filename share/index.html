@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>JobAstra results</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<style>
+  :root { color-scheme: light dark;
+    --bg: light-dark(#f3f5fb, #0a0f1d); --card: light-dark(#fff, #111a2d); --text: light-dark(#0f172a, #e8ecf8);
+    --muted: light-dark(#5b6782, #97a3c0); --line: light-dark(#e3e7f0, #222c45); --accent: light-dark(#4338ca, #a5b4fc);
+    --green: light-dark(#047857, #34d399); --amber: light-dark(#b45309, #fbbf24); --blue: light-dark(#1d4ed8, #60a5fa); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         font-variant-numeric: tabular-nums; }
+  main { max-width: 1060px; margin: 0 auto; padding: 28px 20px 48px; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+  header img { width: 46px; height: 46px; }
+  h1 { font-size: 22px; line-height: 1.2; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+  .stats div, .list { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+  .stats div { padding: 14px 16px; }
+  .stats b { display: block; font-size: 28px; line-height: 1.2; }
+  .stats span { color: var(--muted); font-size: 13.5px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  input, select { font: inherit; font-size: 16px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; min-height: 40px; }
+  input { flex: 1 1 220px; min-width: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #count { color: var(--muted); font-size: 13.5px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-size: 13px; font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  td { overflow-wrap: anywhere; }
+  td.when, td.score, td.site, td.status { white-space: nowrap; }
+  td.when, td.site { color: var(--muted); }
+  td.company { font-weight: 600; }
+  .st { font-weight: 600; color: var(--muted); }
+  .st.ok { color: var(--green); } .st.maybe { color: var(--amber); } .st.ready { color: var(--blue); }
+  .empty { padding: 28px 16px; margin: 0; text-align: center; color: var(--muted); }
+  #more { display: block; margin: 14px auto; font: inherit; font-weight: 600; padding: 9px 18px; min-height: 42px; border-radius: 9px;
+          color: inherit; background: var(--bg); border: 1px solid var(--line); cursor: pointer; }
+  [hidden] { display: none !important; }
+  @media (max-width: 720px) {
+    .stats { grid-template-columns: 1fr 1fr; }
+    thead { display: none; }
+    tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    tr:last-child { border-bottom: 0; }
+    td { padding: 0; border: 0; } td.company, td.title { flex: 1 0 100%; }
+    td.company { order: -2; } td.title { order: -1; }
+    td:empty { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.svg" alt="">
+    <div><h1>JobAstra results</h1><p id="updated">Loading…</p></div>
+  </header>
+  <section class="stats" id="stats" aria-label="Totals"></section>
+  <section class="list" aria-label="Jobs">
+    <div class="tools">
+      <input id="search" type="search" placeholder="Search company or job title" aria-label="Search company or job title">
+      <select id="status" aria-label="Status"></select>
+      <span id="count" aria-live="polite"></span>
+    </div>
+    <table>
+      <thead><tr><th>Date</th><th>Company</th><th>Job title</th><th>Match</th><th>Site</th><th>Status</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="empty" id="empty" hidden></p>
+    <button id="more" type="button" hidden>Show more</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const PAGE = 100, CLS = { "Submitted": "ok", "Sent, not confirmed": "maybe", "Resume ready": "ready" };
+let jobs = [], shown = PAGE;
+
+function el(tag, cls, text) {   // textContent only: company names and titles come from job sites
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const day = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+
+function totals() {
+  const sent = jobs.filter(j => j.status === "Submitted");
+  const week = Date.now() / 1000 - 7 * 86400;
+  const scored = jobs.filter(j => j.score !== null);
+  const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) + "/10" : "-";
+  $("stats").replaceChildren(...[[sent.length, "Applications submitted"], [sent.filter(j => j.when >= week).length, "Submitted in the last 7 days"],
+    [jobs.length, "Jobs reviewed"], [avg, "Average match score"]].map(([v, l]) => {
+      const d = el("div"); d.append(el("b", "", String(v)), el("span", "", l)); return d; }));
+}
+
+function statuses() {
+  const now = $("status").value, n = {};
+  jobs.forEach(j => n[j.status] = (n[j.status] || 0) + 1);
+  $("status").replaceChildren(...[["", `All results (${jobs.length})`], ...Object.keys(n).sort((a, b) => n[b] - n[a]).map(s => [s, `${s} (${n[s]})`])]
+    .map(([v, t]) => { const o = el("option", "", t); o.value = v; return o; }));
+  if (now in n) $("status").value = now;
+}
+
+function render() {
+  const q = $("search").value.trim().toLowerCase(), st = $("status").value;
+  const list = jobs.filter(j => (!st || j.status === st) && (!q || (j.company + " " + j.title).toLowerCase().includes(q)));
+  $("rows").replaceChildren(...list.slice(0, shown).map(j => {
+    const tr = el("tr"), status = el("td", "status");
+    status.append(el("span", "st " + (CLS[j.status] || ""), j.status));
+    tr.append(el("td", "when", day(j.when)), el("td", "company", j.company), el("td", "title", j.title),
+              el("td", "score", j.score === null ? "" : j.score + "/10"), el("td", "site", j.site), status);
+    return tr;
+  }));
+  $("count").textContent = `${list.length} job${list.length === 1 ? "" : "s"}`;
+  $("empty").hidden = list.length > 0;
+  $("empty").textContent = jobs.length ? "No jobs match this search." : "No results yet.";
+  $("more").hidden = list.length <= shown;
+}
+
+async function load() {
+  try {
+    const r = await fetch("data.json", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    jobs = d.jobs;
+    $("updated").textContent = "View only. Updated " + new Date(d.updated * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    totals(); statuses(); render();
+  } catch (e) {
+    $("updated").textContent = "Couldn't load the latest results. Reload the page to try again.";
+  }
+}
+$("search").addEventListener("input", () => { shown = PAGE; render(); });
+$("status").addEventListener("change", () => { shown = PAGE; render(); });
+$("more").addEventListener("click", () => { shown += PAGE; render(); });
+load();
+setInterval(() => { if (!document.hidden) load(); }, 120000);
+</script>
+</body>
+</html>
