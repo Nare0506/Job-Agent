@@ -48,6 +48,39 @@ def smtp_settings() -> dict | None:
             "password": password, "to": os.environ.get("EMAIL_TO") or user}
 
 
+class NotSent(Exception):
+    """The mail server refused the message or was never reached, so it certainly didn't go out."""
+
+
+def deliver(msg: EmailMessage, settings: dict) -> None:
+    """Send one message. Any error other than NotSent means: it may have gone out."""
+    context = ssl.create_default_context()
+    try:
+        smtp = (smtplib.SMTP_SSL(settings["host"], 465, context=context, timeout=60) if settings["port"] == 465
+                else smtplib.SMTP(settings["host"], settings["port"], timeout=60))
+    except Exception as exc:
+        raise NotSent(f"the mail server could not be reached ({exc})") from exc
+    accepted = False
+    try:
+        with smtp:
+            try:
+                if settings["port"] != 465:
+                    smtp.starttls(context=context)
+                smtp.login(settings["user"], settings["password"])
+            except Exception as exc:
+                raise NotSent(f"the mailbox refused the sign-in ({exc})") from exc
+            try:
+                smtp.send_message(msg)
+            except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as exc:
+                raise NotSent(f"the mail server refused it ({exc})") from exc
+            accepted = True
+    except NotSent:
+        raise
+    except Exception:
+        if not accepted:   # after that, only the goodbye failed
+            raise
+
+
 def _attachment_name(company: str, kind: str, original: Path) -> str:
     company = re.sub(r"[^A-Za-z0-9]+", "_", company).strip("_")[:40] or "Job"
     return f"{company}_{kind}{original.suffix}"
@@ -69,7 +102,8 @@ SUBMITTED = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
 
 
 def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict,
-                  left_out: list[str] | None = None) -> EmailMessage:
+                  left_out: list[str] | None = None, checked: list[str] | None = None,
+                  recruiters: list[str] | None = None) -> EmailMessage:
     tailored = sorted(tailored, key=lambda t: t.get("status") not in SUBMITTED)   # what was sent comes first
     n = len(tailored)
     submitted = sum(1 for t in tailored if t.get("status") in SUBMITTED)
@@ -98,6 +132,10 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
                   f"   {STATUS_TEXT.get(status, status)}",
                   f"   Match: {item['score']}/10. {item['reasoning']}",
                   f"   Link: {job.apply_url or job.url}", ""]
+    if checked:
+        lines += ["Check on Dice:", *(f"   {line}" for line in checked), ""]
+    if recruiters:
+        lines += ["Recruiters:", *(f"   {line}" for line in recruiters), ""]
     if left_out:
         lines += ["Not applied to:", *(f"   {line}" for line in left_out), ""]
     if n > MAX_ATTACHED_JOBS:
@@ -118,7 +156,8 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
 
 
 def email_results(tailored: list[dict], row: dict, result: str, name: str = "",
-                  left_out: list[str] | None = None) -> bool:
+                  left_out: list[str] | None = None, checked: list[str] | None = None,
+                  recruiters: list[str] | None = None) -> bool:
     """Send the run's tailored resumes. Returns True if an email was sent."""
     if not tailored and not left_out and result == "ok":
         return False
@@ -126,18 +165,9 @@ def email_results(tailored: list[dict], row: dict, result: str, name: str = "",
     if not settings:
         print("Not emailing the results: set EMAIL_IMAP_USER and EMAIL_IMAP_PASSWORD in .env (see mailer.py).")
         return False
-    msg = build_message(tailored, row, result, name, settings, left_out)
+    msg = build_message(tailored, row, result, name, settings, left_out, checked, recruiters)
     try:
-        context = ssl.create_default_context()
-        if settings["port"] == 465:
-            with smtplib.SMTP_SSL(settings["host"], 465, context=context, timeout=60) as smtp:
-                smtp.login(settings["user"], settings["password"])
-                smtp.send_message(msg)
-        else:
-            with smtplib.SMTP(settings["host"], settings["port"], timeout=60) as smtp:
-                smtp.starttls(context=context)
-                smtp.login(settings["user"], settings["password"])
-                smtp.send_message(msg)
+        deliver(msg, settings)
     except Exception as exc:
         logger.warning("Could not email the results: %s", exc)
         print(f"Could not email the results: {exc}")

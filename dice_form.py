@@ -283,7 +283,7 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path | None, answer:
             await _settle(page)
             text = await _text(page)
             if re.search(r"/login|/signin|/register", page.url):
-                return "LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again (dashboard: Log in to job sites)."
+                return "LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again (dashboard: Log in to Dice)."
             if await _on_break(page):
                 return "DICE_BREAK", BREAK_NOTE
             if ALREADY.search(text):

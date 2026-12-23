@@ -221,12 +221,31 @@ def run_once_at(when: str) -> int:
     return run_slot(f"one-time {when}", args=["--same-resume", "--label", f"one-time {when}"])
 
 
+def recruiter_work() -> int:
+    """Between runs: postings that waited for the AI's free limit, and drafts that go out automatically (recruiters.py)."""
+    import recruiters
+    try:
+        if not recruiters.work_waiting():
+            return 0
+    except (OSError, ValueError) as exc:
+        print(f"recruiters.json could not be read: {exc}")
+        return 0
+    LOG_DIR.mkdir(exist_ok=True)
+    with (LOG_DIR / "recruiters.log").open("a", encoding="utf-8") as log:
+        try:
+            subprocess.run([sys.executable, "-u", str(BASE_DIR / "recruiters.py"), "work", "--scheduled"], cwd=BASE_DIR,
+                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=30 * 60)
+        except subprocess.TimeoutExpired:
+            log.write("Stopped after 30 minutes.\n")
+    return 0
+
+
 def tick() -> int:
     cfg = schedule_config()
     now = datetime.now(ZoneInfo(cfg["timezone"]))
     slot = due_slot(now, cfg, _load_state())
     if slot is None:
-        return 0
+        return recruiter_work()
     return run_slot(slot.strftime("%H:%M"), _key(slot))
 
 

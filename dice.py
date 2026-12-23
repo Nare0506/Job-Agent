@@ -217,7 +217,8 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
     """
     cfg = settings(search_cfg, dice_cfg)
     client = client or DiceClient()
-    for term in cfg["search_terms"]:
+    # The extra terms come last, so a job that both find counts as an ordinary one.
+    for term, extra in [*((t, False) for t in cfg["search_terms"]), *((t, True) for t in (cfg.get("extra_search_terms") or []) if cfg.get("extra_searches", True))]:
         for location in cfg["locations"]:
             logger.info("Searching Dice for '%s' in '%s'", term, location)
             try:
@@ -227,7 +228,7 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
                     workplace_types=cfg.get("workplace_types"), employment_types=cfg.get("employment_types"),
                     employer_types=cfg.get("employer_types"),
                     # Only ever narrow the search: false would ask for jobs WITHOUT these.
-                    easy_apply=cfg.get("easy_apply_only") or None,
+                    easy_apply=extra or cfg.get("easy_apply_only") or None,   # extra: only forms that need no browser agent
                     willing_to_sponsor=cfg.get("willing_to_sponsor_only") or None)
             except DiceError as exc:
                 logger.warning("Dice search failed for '%s' / '%s': %s", term, location, exc)
@@ -237,11 +238,12 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
                 row = {**row, **{k: html.unescape(row.get(k) or "") for k in ("title", "companyName")}}
                 guid = row.get("guid") or ""
                 url = row.get("detailsPageUrl") or (f"https://www.dice.com/job-detail/{guid}" if guid else "")
-                if not url or excluded(row, cfg):
+                if not url or excluded(row, cfg) or (extra and any(
+                        w.lower() in row["title"].lower() for w in cfg.get("extra_exclude_title_words") or [])):
                     continue
                 yield {"title": row.get("title"), "company": row.get("companyName"), "location": _location(row),
                        "job_url": url.split("?")[0], "job_url_direct": None, "site": "dice",
-                       "date_posted": str(row.get("postedDate") or "")[:10],
+                       "extra": extra, "date_posted": str(row.get("postedDate") or "")[:10],
                        "description": lambda g=guid, r=row: _describe(client, g, r, cfg)}
             time.sleep(SECONDS_BETWEEN_CALLS)
 

@@ -28,9 +28,11 @@ import ai_costs  # noqa: E402
 import applier  # noqa: E402
 import answers  # noqa: E402
 import browser_profile  # noqa: E402
+import dice_applied  # noqa: E402
 import dashboard  # noqa: E402
 import main  # noqa: E402
 import portals  # noqa: E402
+import recruiters  # noqa: E402
 import scheduler  # noqa: E402
 import sites  # noqa: E402
 from scraper import Job  # noqa: E402
@@ -53,7 +55,8 @@ def _guarded_connect(self, address):
 def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    for var in ("GEMINI_PAID_API_KEY", "EMAIL_IMAP_USER", "EMAIL_IMAP_PASSWORD", "EMAIL_IMAP_HOST"):
+    for var in ("GEMINI_PAID_API_KEY", "EMAIL_IMAP_USER", "EMAIL_IMAP_PASSWORD", "EMAIL_IMAP_HOST",
+                "EMAIL_SMTP_USER", "EMAIL_SMTP_PASSWORD", "RECRUITER_EMAIL_USER", "RECRUITER_EMAIL_PASSWORD"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -69,7 +72,7 @@ def sandbox(tmp_path, monkeypatch):
     shutil.copy(ROOT / "master_resume.example.txt", tmp_path / "master_resume.txt")
     shutil.copy(ROOT / "candidate_profile.example.json", tmp_path / "candidate_profile.json")
 
-    for mod in (main, browser_profile, portals, scheduler, sites, dashboard, answers):
+    for mod in (main, browser_profile, portals, scheduler, sites, dashboard, answers, recruiters):
         monkeypatch.setattr(mod, "BASE_DIR", tmp_path)
     monkeypatch.setattr(ai_costs, "USAGE_PATH", tmp_path / "ai_usage.csv")
     monkeypatch.setattr(ai_costs, "current_job", "")
@@ -82,6 +85,8 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(answers, "SAVED_PATH", tmp_path / "saved_answers.json")
     monkeypatch.setattr(answers, "ANSWERS_LOG", tmp_path / "answers_log.csv")
     monkeypatch.setattr(sites, "PORTAL_STATE_PATH", tmp_path / "portal_sync_state.json")
+    monkeypatch.setattr(dice_applied, "LOG_PATH", tmp_path / "applications_log.csv")
+    monkeypatch.setattr(dice_applied, "PAGE_LOG", tmp_path / "logs" / "dice_applied.log")
     monkeypatch.setattr(portals, "APPS_PATH", tmp_path / "portal_applications.csv")
     monkeypatch.setattr(portals, "STATE_PATH", tmp_path / "portal_sync_state.json")
     monkeypatch.setattr(dashboard, "OUTPUT_DIR", tmp_path / "output")
