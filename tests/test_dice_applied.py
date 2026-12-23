@@ -75,13 +75,26 @@ def test_all_pages_are_read(sandbox, sync, control):
     page = html(card(0, "Applied today") + control).replace("<script>", f"<script>function go() {{ document.querySelector('ul').innerHTML = {second}; }}", 1)
     result, apps, note = sync(page)
     assert result == "applied_jobs" and [a.title for a in apps] == ["Job 0", "Job 1"]
-    assert "2 of 3 applied jobs read from 2 page(s)" in note and "1 sent by JobAstra not seen" in note
+    assert "2 of 3 applied jobs read from 2 page(s)" in note
 
 
-def test_recommended_jobs_beside_applied_ones_are_left_out(sandbox, sync):
-    log(sandbox, {0: "SUBMITTED", 1: "SUBMITTED"})
-    apps = sync(html(card(0, "Applied Dec 23") + card(1, "Applied") + card(2).replace("Job 2", "Applied AI Engineer 2") + card(3)))[1]
-    assert [a.title for a in apps] == ["Job 0", "Job 1"]
+def test_a_list_of_known_applications_is_kept_whole(sandbox, sync):
+    """Dice writes "Applied" on only a few cards of the applied list."""
+    log(sandbox, {i: "SUBMITTED" for i in range(4)})
+    apps = sync(html(card(0, "Applied Dec 23") + card(1) + card(2) + card(3)))[1]
+    assert len(apps) == 4
+
+
+@pytest.mark.parametrize("header, shows", [("<p>Applied on Dec 23</p>", "applied"), ("<button>Easy apply</button>", "open, shows Apply"),
+                                           ("<h1>Job Not Found</h1>", "closed"), ("<p>hi</p>", "can't tell")])
+def test_unseen_says_what_dice_shows(sandbox, sync, monkeypatch, capsys, header, shows):
+    log(sandbox, {0: "SUBMITTED", 1: "SUBMITTED", 2: "BLOCKED"})
+    portals.merge_apps("dice", [portals.PortalApplication(company="Co1", title="Job 1", location="", date_applied="", status="Applied",
+                                                          url=f"https://www.dice.com/job-detail/{ids[1]}")])
+    assert [i for i, _ in portals.unseen_on_dice()] == [ids[0]]
+    body = f"<body>{header}<h2>Job Details</h2><p>Applied\nJob has been filled, you have applied</p></body>"
+    monkeypatch.setattr(portals, "sync_dice", lambda context: dice_applied.job_page(context.new_page(), ids[0]))
+    assert sync(body) == shows
 
 
 def test_other_pages(sandbox, sync):
@@ -100,6 +113,8 @@ def after(sandbox, monkeypatch):
             if fail:
                 raise fail
             dice_applied.confirm_unconfirmed({ids[i] for i in confirm})
+            portals.merge_apps("dice", [portals.PortalApplication(company=f"Co{i}", title=f"Job {i}", location="", date_applied="", status="Applied",
+                                                                  url=f"https://www.dice.com/job-detail/{ids[i]}") for i in confirm])
             portals.save_state("dice", result, 7, "")
             return types.SimpleNamespace(returncode=code, stdout="out")
         monkeypatch.setattr(main.subprocess, "run", fake)
@@ -112,7 +127,7 @@ def test_sync_after_a_run_updates_its_result(sandbox, after):
     log(sandbox, {1: "APPROVED_UNCONFIRMED", 2: "APPROVED_UNCONFIRMED"})
     main.RUN_COUNTS["APPROVED_UNCONFIRMED"] = 2
     lines = after(confirm=[1])
-    assert lines[0] == "Dice lists 7 applied jobs." and lines[1].startswith("1 unconfirmed") and "1 unconfirmed" in lines[2]
+    assert lines[0].startswith("1 applications confirmed") and lines[1].startswith("1 unconfirmed") and "1 unconfirmed" in lines[2]
     assert main.RUN_COUNTS["SUBMITTED"] == main.RUN_COUNTS["APPROVED_UNCONFIRMED"] == 1
 
 

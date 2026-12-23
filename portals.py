@@ -5,6 +5,7 @@ ZipRecruiter, in one list.
     python portals.py login                     # once: log in to Dice by hand
     python portals.py sync                      # read your "Applied jobs" page on Dice
     python portals.py check                     # is the saved profile still signed in to Dice?
+    python portals.py unseen                    # applications sent on Dice that its list doesn't show
     python portals.py list                      # print what's been synced
 
 How it works
@@ -622,6 +623,46 @@ def print_list() -> int:
     return 0
 
 
+def unseen_on_dice() -> list[tuple[str, dict]]:
+    """[(Dice id, log row)] of applications logged as submitted on Dice that no sync has found on its list."""
+    seen = {m.group(1).lower() for r in load_apps() if r["Portal"] == "dice" and (m := dice_applied.GUID.search(r["URL"]))}
+    rows = [(i, r) for i, r in dice_applied.logged_jobs().items() if r.get("Status") == "SUBMITTED" and i not in seen
+            and "dice.com/" in (r.get("Apply URL") or r["URL"])]   # not those sent on the employer's own site
+    return sorted(rows, key=lambda x: x[1].get("Date") or "", reverse=True)
+
+
+def run_unseen() -> int:
+    """Print those applications, with how each was sent and what Dice shows on the job's page now. Changes nothing."""
+    rows = unseen_on_dice()
+    if not rows:
+        print("Every application sent on Dice has been seen on its list.")
+        return 0
+    if profile_in_use():
+        print("Can't check now: the browser profile is in use (a run or the login window). Try again when it has ended.")
+        return 2
+    from playwright.sync_api import sync_playwright
+
+    print(f"{len(rows)} application(s) not on Dice's list:")
+    with sync_playwright() as p:
+        context = _open_browser(p, load_settings()["headless"])
+        try:
+            page = context.new_page()
+            for job_id, row in rows[:30]:
+                try:
+                    shows = dice_applied.job_page(page, job_id)
+                except Exception as exc:
+                    shows = type(exc).__name__
+                notes = row.get("Notes") or ""
+                how = ("form script saw Dice's confirmation" if "Dice confirmed" in notes else
+                       "sent by hand" if "by hand" in notes or "clicked Submit yourself" in notes else
+                       "found as applied afterwards" if "lists the job as applied" in notes or "Dice lists it" in notes else
+                       "browser agent's own report")
+                print(f"{(row.get('Date') or '')[5:16]} | {row.get('Company', '')[:28]} | {row.get('Title', '')[:45]} | {shows} | {how}", flush=True)
+        finally:
+            context.close()
+    return 0
+
+
 def main() -> None:
     from dotenv import load_dotenv
 
@@ -633,6 +674,7 @@ def main() -> None:
     sub.choices["sync"].add_argument("--max-pages", type=int, default=0, help="Pages to read per site")
     sub.choices["sync"].add_argument("-v", "--verbose", action="store_true")
     sub.add_parser("check", help="Is the saved profile signed in to Dice? (no AI request)")
+    sub.add_parser("unseen", help="Applications sent on Dice that its list doesn't show, and what Dice says about each")
     sub.add_parser("list", help="Print the synced applications")
     args = parser.parse_args()
 
@@ -646,6 +688,8 @@ def main() -> None:
             code = run_sync(args.portal, args.max_pages or None)
         elif args.command == "check":
             code = run_check()
+        elif args.command == "unseen":
+            code = run_unseen()
         else:
             code = print_list()
     except KeyboardInterrupt:

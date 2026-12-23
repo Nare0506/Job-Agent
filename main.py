@@ -1023,7 +1023,11 @@ def sync_dice_after_run(started: datetime) -> list[str]:
         for item in RUN_TAILORED:
             if item["job"].url in confirmed and item["status"] == "APPROVED_UNCONFIRMED":
                 item["status"] = "SUBMITTED"
-        lines = [f"Dice lists {state['count']} applied jobs."]
+        # Counts what any sync has seen, so a list that was read only in part doesn't look like lost applications.
+        from portals import load_apps, unseen_on_dice
+        lines = [f"{sum(r['Portal'] == 'dice' for r in load_apps())} applications confirmed on your Dice account so far."]
+        if unseen := sum((r.get("Date") or "") >= started.strftime("%Y-%m-%d %H:%M") for _, r in unseen_on_dice()):
+            lines.append(f"{unseen} from this run not seen on Dice's list yet. This alone doesn't mean they failed.")
         if confirmed:
             lines.append(f"{len(confirmed)} unconfirmed application(s) went through: Dice lists them.")
         if left := len(waiting) - len(confirmed):

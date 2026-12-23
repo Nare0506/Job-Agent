@@ -2,8 +2,8 @@
 dice_applied.py - Read your applied jobs from Dice's My Jobs page. No AI requests, and nothing is changed there.
 
 The page is read by its links: every job links to /job-detail/<id>, and the agent's log has the same ids. A listed job
-counts as applied if its card says "Applied", or, when Dice's cards don't say it, if the list is clearly the applied one
-(at least half of it are jobs that the agent submitted). My Jobs opens on Saved Jobs, so without that check saved jobs could be taken for applied ones.
+counts as applied if its card says "Applied", or if the list is clearly the applied one (at least half of it are jobs
+that the agent submitted): Dice writes "Applied" on only a few of the cards. My Jobs opens on Saved Jobs, so without that check saved jobs could be taken for applied ones.
 
 What the page looked like is written to logs/dice_applied.log, for when Dice changes it.
 """
@@ -92,8 +92,8 @@ def _total(page) -> int:
 def _note_page(page, what: str) -> None:
     """Names of the page's tabs and buttons only: they are needed to fix this script, and hold nothing private."""
     try:
-        names = page.eval_on_selector_all("[role=tab], main button, main nav a",
-                                          "els => els.map(e => (e.innerText || '').trim().slice(0, 40)).filter(Boolean).slice(0, 40)")
+        names = page.eval_on_selector_all("[role=tab], main button, main nav a, [aria-label*=page i], [class*=paginat i] *",
+                                          "els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 40)).filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 25)")
         PAGE_LOG.parent.mkdir(exist_ok=True)
         with PAGE_LOG.open("a", encoding="utf-8") as f:
             f.write(f"{datetime.now():%Y-%m-%d %H:%M} {what} | {page.url.split('?')[0]} | {names}\n")
@@ -116,7 +116,7 @@ def read(page, log: dict[str, dict], pause=lambda: time.sleep(4)) -> tuple[str, 
         time.sleep(1)
     pause()
     jobs: dict[str, dict] = {}
-    pages, stop = 0, time.monotonic() + READ_SECONDS
+    counts, pages, stop = [], 0, time.monotonic() + READ_SECONDS
     while pages < MAX_PAGES and time.monotonic() < stop:
         pages += 1
         before, still = len(jobs), 0
@@ -129,9 +129,12 @@ def read(page, log: dict[str, dict], pause=lambda: time.sleep(4)) -> tuple[str, 
             page.evaluate("""() => { const a = [...document.querySelectorAll('a[href*="/job-detail/"]')].pop();
                                      if (a) a.scrollIntoView(); window.scrollTo(0, document.body.scrollHeight); }""")
             time.sleep(1)
+        counts.append(len(jobs) - before)
         if len(jobs) == before or not _turn_page(page, pages + 1):
             break
-        pause()
+        end = time.monotonic() + WAIT_SECONDS   # the server is slow: wait until the page shows other jobs
+        while time.monotonic() < end and all(j["id"] in jobs for j in page.evaluate(READ_JS)):
+            time.sleep(1)
     total = _total(page)
     if not jobs:
         _note_page(page, "no jobs listed")
@@ -139,16 +142,35 @@ def read(page, log: dict[str, dict], pause=lambda: time.sleep(4)) -> tuple[str, 
     sent = {i for i, row in log.items() if row.get("Status") == "SUBMITTED"}
     submitted = len(sent & set(jobs))
     says_applied = {i for i, j in jobs.items() if APPLIED.search(j["card"])}
-    # Once a job that was surely sent shows "Applied", a card without it is a saved or recommended job.
-    applied_list = not sent & says_applied and submitted * 2 >= len(jobs)
+    applied_list = submitted * 2 >= len(jobs)
     kept = [j for i, j in jobs.items() if applied_list or i in says_applied]
-    _note_page(page, f"{len(jobs)} listed on {pages} page(s), tab says {total or 'no number'}, {submitted} known as submitted, "
+    _note_page(page, f"{len(jobs)} listed, new per page {counts}, tab says {total or 'no number'}, {submitted} known as submitted, "
                      f"{len(says_applied)} say applied, {len(kept)} kept")
     if not kept:
         return "other_page", [], "Dice's list could not be recognized as your applied jobs (see logs/dice_applied.log)"
-    missing = len(sent - {j["id"] for j in kept})
-    return "applied_jobs", kept, (f"{len(kept)}{f' of {total}' if total > len(kept) else ''} applied jobs read from {pages} page(s)"
-                                  + (f"; {missing} sent by JobAstra not seen on the list" if missing else ""))
+    return "applied_jobs", kept, (f"{len(kept)}{f' of {total}' if total > len(kept) else ''} applied jobs read from {pages} page(s)")
+
+
+NOT_THERE = re.compile(r"job not found|no longer (?:available|active|accepting)|(?:job|position|posting) (?:has |is )?(?:been )?(?:expired|closed|filled|removed)", re.IGNORECASE)
+APPLY = re.compile(r"^\s*(easy )?apply( now)?\s*$", re.IGNORECASE)
+SAYS_SENT = re.compile(r"application submitted|already applied|you(?:['’]ve| have)? applied", re.IGNORECASE)
+
+
+def job_page(page, job_id: str) -> str:
+    """What Dice shows on the page of one job, for an application that isn't on the list. Only looks."""
+    page.goto(f"https://www.dice.com/job-detail/{job_id}", wait_until="domcontentloaded", timeout=120_000)
+    end = time.monotonic() + WAIT_SECONDS
+    while True:
+        text = page.title() + "\n" + page.evaluate("document.body.innerText").split("Job Details")[0]   # not the job's own text
+        if NOT_THERE.search(text):
+            return "closed"
+        if SAYS_SENT.search(text) or APPLIED.search(text):
+            return "applied"
+        # Dice draws the Apply button first and changes it once it knows you, so wait before believing it.
+        if time.monotonic() > end:
+            button = any(page.get_by_role(role, name=APPLY).count() for role in ("button", "link"))
+            return "open, shows Apply" if button else "can't tell"
+        time.sleep(1)
 
 
 def confirm_unconfirmed(listed: set[str]) -> list[str]:
