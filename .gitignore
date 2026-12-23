@@ -45,5 +45,11 @@ recruiters.tmp
 recruiters.lock
 recruiters_work.lock
 
+# The daily job list from alert emails
+alerts.json
+alerts.tmp
+alerts.lock
+alerts_work.lock
+
 # Tests
 .pytest_cache/

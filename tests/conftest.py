@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import ai_costs  # noqa: E402
+import alerts  # noqa: E402
 import applier  # noqa: E402
 import answers  # noqa: E402
 import browser_profile  # noqa: E402
@@ -56,7 +57,8 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     for var in ("GEMINI_PAID_API_KEY", "EMAIL_IMAP_USER", "EMAIL_IMAP_PASSWORD", "EMAIL_IMAP_HOST",
-                "EMAIL_SMTP_USER", "EMAIL_SMTP_PASSWORD", "RECRUITER_EMAIL_USER", "RECRUITER_EMAIL_PASSWORD"):
+                "EMAIL_SMTP_USER", "EMAIL_SMTP_PASSWORD", "RECRUITER_EMAIL_USER", "RECRUITER_EMAIL_PASSWORD",
+                "ALERTS_IMAP_USER", "ALERTS_IMAP_PASSWORD", "ALERTS_IMAP_HOST"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -72,7 +74,7 @@ def sandbox(tmp_path, monkeypatch):
     shutil.copy(ROOT / "master_resume.example.txt", tmp_path / "master_resume.txt")
     shutil.copy(ROOT / "candidate_profile.example.json", tmp_path / "candidate_profile.json")
 
-    for mod in (main, browser_profile, portals, scheduler, sites, dashboard, answers, recruiters):
+    for mod in (main, browser_profile, portals, scheduler, sites, dashboard, answers, recruiters, alerts):
         monkeypatch.setattr(mod, "BASE_DIR", tmp_path)
     monkeypatch.setattr(ai_costs, "USAGE_PATH", tmp_path / "ai_usage.csv")
     monkeypatch.setattr(ai_costs, "current_job", "")

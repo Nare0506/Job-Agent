@@ -6,11 +6,14 @@ need to be logged in there. Plain standard library, so the dashboard can use it 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 PORTAL_STATE_PATH = BASE_DIR / "portal_sync_state.json"
+
+LOG_FIELDS = ["Date", "Company", "Title", "URL", "Match Score", "Status", "Notes", "Site", "Apply URL"]   # applications_log.csv
 
 SITE_NAMES = {
     "linkedin": "LinkedIn",
@@ -26,6 +29,16 @@ SITE_NAMES = {
 # and Monster's prohibit bots, and each site can restrict your account for it.
 # The agent still finds these jobs and makes the resume.
 APPLY_YOURSELF_SITES = ("linkedin", "indeed", "monster")
+
+
+_COMPANY_SUFFIX = re.compile(r"\b(inc|llc|ltd|corp|corporation|co|company|plc|lp|the)\b")
+
+
+def job_identity(company: str, title: str) -> str:
+    c = re.sub(r"[^a-z0-9]+", " ", (company or "").lower())
+    c = re.sub(r"\s+", " ", _COMPANY_SUFFIX.sub(" ", c)).strip()
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+#]+", " ", (title or "").lower())).strip()
+    return f"{c}|{t}" if c and t else ""
 
 
 def _host(url: str) -> str:

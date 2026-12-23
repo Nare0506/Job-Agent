@@ -9,10 +9,10 @@ You read the draft and press Send. After you have sent one yourself you can swit
 
 Rules that hold in both modes
 -----------------------------
-* Mail goes only to an address that is written in the posting you pasted.
+* Mail goes only to an address that is written in the posting you pasted, or in one of your job alerts (alerts.py).
 * The same recruiter never gets a second email for the same role. A send that broke off half-way counts as sent.
 * At most "daily_cap" emails in any 24 hours.
-* Automatic sending leaves a draft for you when the posting states a limit (visa, local candidates, interview in
+* Automatic sending leaves a draft for you when the posting came from a job alert, states a limit (visa, local candidates, interview in
   person...), asks for a detail you haven't filled in, or names an employer from your resume.
 * The email says nothing about visa, location, rate or availability except what you typed under "Your details".
 
@@ -69,11 +69,19 @@ _PRIVATE_CLAIM = re.compile(r"\b(?:visa|citizen\w*|green ?card|h-?1b|ead|sponsor
 # The store (recruiters.json). The dashboard, the worker and the schedule all use it.
 # --------------------------------------------------------------------------------------
 @contextmanager
-def _locked(name: str, wait: bool = True):
+def locked(name: str, wait: bool = True):
     with (BASE_DIR / name).open("w") as f:
         if fcntl:
             fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
+
+
+def save_json(name: str, data: dict) -> None:
+    """Replace name.json in one step, readable only by you."""
+    tmp = BASE_DIR / f"{name}.tmp"
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(BASE_DIR / f"{name}.json")
 
 
 def load() -> dict:
@@ -86,13 +94,10 @@ def load() -> dict:
 @contextmanager
 def change():
     """Read, change and save the store while no other process does."""
-    with _locked("recruiters.lock"):
+    with locked("recruiters.lock"):
         data = load()
         yield data
-        tmp = BASE_DIR / "recruiters.tmp"
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-        tmp.chmod(0o600)
-        tmp.replace(BASE_DIR / "recruiters.json")
+        save_json("recruiters", data)
 
 
 def _find(data: dict, item_id: str) -> dict:
@@ -122,14 +127,15 @@ def settings() -> dict:
 # --------------------------------------------------------------------------------------
 # What you do in the dashboard
 # --------------------------------------------------------------------------------------
-def add_paste(text: str) -> None:
+def add_paste(text: str, source: str = "") -> None:
+    """source="alert": found in a job alert email (alerts.py), so you haven't seen the posting yet."""
     text = text.strip()
     if not text:
         raise ValueError("Paste at least one posting first.")
     if len(text) > MAX_PASTE:
         raise ValueError("That is too much at once. Paste about 20 postings at a time.")
     with change() as data:
-        data["items"].append({"id": secrets.token_hex(6), "added": datetime.now().strftime(TIME), "status": "NEW", "text": text})
+        data["items"].append({"id": secrets.token_hex(6), "added": datetime.now().strftime(TIME), "status": "NEW", "text": text, "source": source})
 
 
 def edit(item_id: str, subject: str, body: str) -> None:
@@ -327,7 +333,7 @@ def read_paste(item: dict, tailor) -> list[dict]:
             continue
         address = p.email.strip().strip("<>").lower()
         real = {a.lower() for a in re.findall(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+", text)}
-        out.append({"id": secrets.token_hex(6), "added": item["added"], "status": "READ", "text": text, "title": " ".join(p.title.split())[:150],
+        out.append({"id": secrets.token_hex(6), "added": item["added"], "source": item.get("source", ""), "status": "READ", "text": text, "title": " ".join(p.title.split())[:150],
                     "company": " ".join(p.company.split())[:100], "location": " ".join(p.location.split())[:100],
                     "contact": p.contact_name.strip() if p.contact_name.strip().lower() in text.lower() else "",
                     "email": address if address in real else "", "outside_us": p.outside_us,
@@ -346,6 +352,8 @@ def checks_for(item: dict, details: dict, roles: list) -> list[str]:
     words = [w for w in _LIMIT_WORDS.findall(item["text"]) if w.lower() != "visa" or "work_authorization" not in item["asks_for"]]
     if words and not checks:   # the AI saw no limit
         checks.append(f'The posting mentions "{words[0]}". Check whether it limits who can apply.')
+    if item.get("source") == "alert":
+        checks.append("It came from a job alert email. Check that you know who gets your resume.")
     checks += missing_details(item, details)
     for role in roles:
         employer = role.header[0].split(" - ")[0].strip()
@@ -426,7 +434,7 @@ def work(scheduled: bool = False) -> int:
     if scheduled and not work_waiting():
         return 0
     try:
-        with _locked("recruiters_work.lock", wait=False):
+        with locked("recruiters_work.lock", wait=False):
             while True:
                 code = _work()
                 if code or not any(i["status"] in OPEN for i in load()["items"]):   # something was pasted meanwhile
