@@ -224,4 +224,7 @@ def test_extra_searches_come_last_and_want_dices_own_form(client, tmp_path):
     assert [(s["keyword"], bool(s["easy_apply"])) for s in client.searches] == [("SRE", False), ("Terraform", True)]
     client.search = lambda **f: [ROW] if f["keyword"] == "Terraform" else []
     assert [j.extra for j in fetch(["SRE"])] == [True]
+    client.searches.clear()
+    scraper.fetch_jobs(SEARCH, tmp_path / "log.csv", {"extra_search_terms": ["Terraform"], "extra_searches": False})
+    assert "Terraform" not in [s["keyword"] for s in client.searches]
     assert not scraper.fetch_jobs(SEARCH, tmp_path / "log.csv", {"extra_search_terms": ["Terraform"], "extra_exclude_title_words": ["devops"]})

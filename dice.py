@@ -218,7 +218,7 @@ def search_rows(search_cfg: dict, dice_cfg: dict | None, client: DiceClient | No
     cfg = settings(search_cfg, dice_cfg)
     client = client or DiceClient()
     # The extra terms come last, so a job that both find counts as an ordinary one.
-    for term, extra in [*((t, False) for t in cfg["search_terms"]), *((t, True) for t in cfg.get("extra_search_terms") or [])]:
+    for term, extra in [*((t, False) for t in cfg["search_terms"]), *((t, True) for t in (cfg.get("extra_search_terms") or []) if cfg.get("extra_searches", True))]:
         for location in cfg["locations"]:
             logger.info("Searching Dice for '%s' in '%s'", term, location)
             try:

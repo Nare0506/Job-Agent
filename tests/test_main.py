@@ -759,3 +759,17 @@ def test_same_resume_run_leaves_extra_jobs_out(pipeline, sandbox, monkeypatch):
     main.save_queue([{"job_obj": dice_job("Extra", extra=True), "score": None, "reasoning": "", "added": "2999-01-01 00:00"}])
     assert pipeline.run(same_resume=True) == 0
     assert pipeline.applied == [] and len(main.load_queue()) == 1
+
+
+def test_dice_jobs_can_be_handed_over_without_opening_dice(pipeline, sandbox, monkeypatch):
+    config = json.loads((sandbox / "config.json").read_text())
+    config["applier"]["dice_submit"] = "hand_over"
+    (sandbox / "config.json").write_text(json.dumps(config))
+    pipeline.jobs = [dice_job("A"), *jobs("Own")]
+    pipeline.run(auto=True, max_apps=5)
+    assert [c for c, _ in pipeline.applied] == ["Own"]
+    assert {r["Company"]: r["Status"] for r in log_rows(sandbox)} == {"A": "APPLY_YOURSELF", "Own": "SUBMITTED"}
+    monkeypatch.setattr(main.subprocess, "run", lambda *a, **k: pytest.fail("Dice must not be opened"))
+    main.LAST_DICE.append(1.0)
+    assert main.sync_dice_after_run(main.datetime.now()) == []
+    assert pipeline.run(same_resume=True) == 2 and len(pipeline.applied) == 1

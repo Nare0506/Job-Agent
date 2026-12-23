@@ -469,6 +469,12 @@ def skips_site(job: Job, config: dict) -> str:
     return sites.apply_yourself(job.url, job.apply_url)
 
 
+def hands_over_dice(config: dict) -> bool:
+    """config.json "applier"."dice_submit": "auto" (default), or "hand_over": the agent never opens Dice's site, and you
+    send the applications yourself. Dice's terms don't allow robots that it hasn't approved."""
+    return config["applier"].get("dice_submit", "auto") == "hand_over"
+
+
 def log_skipped_site(job: Job, score: int | str | None, board: str) -> None:
     RUN_COUNTS[f"_only_on_{board}"] += 1
     log_application(job, "" if score is None else score, SKIPPED_SITE,
@@ -493,7 +499,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         forget_pending(job)
         log_skipped_site(job, score, board)
         return False
-    if board := sites.apply_yourself(job.url, job.apply_url):
+    if board := sites.apply_yourself(job.url, job.apply_url) or ("Dice" if is_dice(job) and hands_over_dice(config) else ""):
         notes = f"Resume ready. Apply on {board} yourself: {job.apply_url or job.url}"
         print(f"   {notes}")
         forget_pending(job)
@@ -802,6 +808,8 @@ async def run(args: argparse.Namespace) -> int:
                 raise StopRun(busy, code=2)
             if args.finish:
                 return await finish_jobs(args, config, profile, tailor)
+            if args.same_resume and hands_over_dice(config):
+                raise StopRun('This run would apply on Dice, but config.json has "dice_submit": "hand_over".', code=2)
             if args.same_resume:
                 return await run_same_resume(args, config, profile)
 
@@ -1009,6 +1017,12 @@ def sync_dice_after_run(started: datetime) -> list[str]:
         return []
     if datetime.now() - started > timedelta(hours=SYNC_LATEST_HOURS):
         return ["Dice was not checked after this run, because the run took too long."]
+    try:
+        if hands_over_dice(load_json("config.json")):
+            return []
+    except Exception as exc:
+        logger.warning("Dice sync: config.json could not be read (%s)", type(exc).__name__)
+        return []
     asked = datetime.now().strftime("%Y-%m-%d %H:%M")
     print("\nChecking the applications against your list on Dice...", flush=True)
     failed = "Your list on Dice could not be read after this run. The applications above are not affected."

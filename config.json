@@ -24,6 +24,7 @@
   "dice": {
     "search_terms": ["DevOps Engineer", "Platform Engineer", "Infrastructure Engineer", "Release Engineer",
                      "Kubernetes Engineer", "Site Reliability Engineer"],
+    "extra_searches": false,
     "extra_search_terms": ["AWS Cloud Engineer", "Azure Cloud Engineer", "Cloud Infrastructure Engineer", "DevSecOps Engineer",
                            "Terraform", "OpenShift", "CI/CD Engineer", "Cloud Architect"],
     "extra_exclude_title_words": ["oracle", "salesforce", "tableau", "epm", "erp", "crm", "java", ".net", "developer", "programmer",
