@@ -172,6 +172,9 @@ def load_jobs() -> list[dict]:
 def load_portal_apps() -> list[dict]:
     """What the sync read on the sites, plus what the agent itself submitted there and the sync has not seen."""
     apps = _synced_apps()
+    for a in apps:
+        if a["portal"] == "dice" and a["status"] == "Applied":
+            a["status"] = "Confirmed on Dice"
     key = lambda portal, company, title: (portal, job_identity(company, title))
     known = {key(a["portal"], a["company"], a["title"]) for a in apps} | {a["url"].lower() for a in apps if a["url"]}
     for job in load_jobs():
@@ -180,7 +183,7 @@ def load_portal_apps() -> list[dict]:
         if key(job["site"], job["company"], job["title"]) in known or (job["url"] and job["url"].lower() in known):
             continue
         apps.append({"id": len(apps), "portal": job["site"], "company": job["company"], "title": job["title"], "location": "",
-                     "date": job["date"][:10], "status": "Sent by JobAstra", "url": job["url"], "synced": ""})
+                     "date": job["date"][:10], "status": "Sent, not seen on Dice yet" if job["site"] == "dice" else "Sent by JobAstra", "url": job["url"], "synced": ""})
     return apps
 
 

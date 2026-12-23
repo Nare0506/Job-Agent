@@ -201,4 +201,4 @@ def test_sites_show_what_the_agent_sent_there_without_a_sync(client, sandbox):
         w.writeheader()
         w.writerow({"Portal": "dice", "Company": "Acme", "Title": "SRE", "URL": "", "Status": "Viewed"})
     apps = client.get("/api/portal-apps").get_json()["apps"]
-    assert [(a["portal"], a["company"], a["status"]) for a in apps] == [("dice", "Acme", "Viewed"), ("dice", "Beta", "Sent by JobAstra")]
+    assert [(a["portal"], a["company"], a["status"]) for a in apps] == [("dice", "Acme", "Viewed"), ("dice", "Beta", "Sent, not seen on Dice yet")]

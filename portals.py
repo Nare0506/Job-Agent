@@ -506,7 +506,8 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
                 total_new += new
                 save_state(key, result, len(apps), note)
                 messages = {
-                    "applied_jobs": f"{len(apps)} application(s) found, {new} new, {updated} status change(s).",
+                    "applied_jobs": f"{len(apps)} application(s) found, {new} new, {updated} status change(s)."
+                                    + (f" {note}." if key == "dice" else ""),
                     "no_applications": "No applications listed on this site.",
                     "login_required": "Signed out. Sign in again with \"Log in to Dice\" in the dashboard.",
                     "captcha_or_blocked": "The site showed a security check. Open it in the login window, pass the check, then sync again.",

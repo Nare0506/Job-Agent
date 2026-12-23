@@ -68,6 +68,22 @@ def test_saved_or_recommended_jobs_are_never_taken_for_applied_ones(sandbox, syn
     assert result == "applied_jobs" and [a.title for a in apps] == ["Job 2"]
 
 
+@pytest.mark.parametrize("control", ["<button aria-label='Go to next page' onclick='go()'>&gt;</button>", "<button onclick='go()'>2</button>"])
+def test_all_pages_are_read(sandbox, sync, control):
+    log(sandbox, {0: "SUBMITTED", 1: "SUBMITTED", 2: "SUBMITTED"})
+    second = json.dumps(card(1, "Applied on Dec 22"))
+    page = html(card(0, "Applied today") + control).replace("<script>", f"<script>function go() {{ document.querySelector('ul').innerHTML = {second}; }}", 1)
+    result, apps, note = sync(page)
+    assert result == "applied_jobs" and [a.title for a in apps] == ["Job 0", "Job 1"]
+    assert "2 of 3 applied jobs read from 2 page(s)" in note and "1 sent by JobAstra not seen" in note
+
+
+def test_recommended_jobs_beside_applied_ones_are_left_out(sandbox, sync):
+    log(sandbox, {0: "SUBMITTED", 1: "SUBMITTED"})
+    apps = sync(html(card(0, "Applied Dec 23") + card(1, "Applied") + card(2).replace("Job 2", "Applied AI Engineer 2") + card(3)))[1]
+    assert [a.title for a in apps] == ["Job 0", "Job 1"]
+
+
 def test_other_pages(sandbox, sync):
     assert sync("<p>hi</p>")[0] == "other_page"
     assert "no Applied tab" in (sandbox / "logs" / "dice_applied.log").read_text()

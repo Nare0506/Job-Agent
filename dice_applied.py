@@ -2,8 +2,8 @@
 dice_applied.py - Read your applied jobs from Dice's My Jobs page. No AI requests, and nothing is changed there.
 
 The page is read by its links: every job links to /job-detail/<id>, and the agent's log has the same ids. A listed job
-counts as applied if its card says "Applied", or if the list is clearly the applied one (at least half of it are jobs
-that the agent submitted). My Jobs opens on Saved Jobs, so without that check saved jobs could be taken for applied ones.
+counts as applied if its card says "Applied", or, when Dice's cards don't say it, if the list is clearly the applied one
+(at least half of it are jobs that the agent submitted). My Jobs opens on Saved Jobs, so without that check saved jobs could be taken for applied ones.
 
 What the page looked like is written to logs/dice_applied.log, for when Dice changes it.
 """
@@ -25,9 +25,13 @@ PAGE_LOG = BASE_DIR / "logs" / "dice_applied.log"
 MY_JOBS_URL = "https://www.dice.com/my-jobs"
 SIGNED_OUT = re.compile(r"/login|/signin|/register", re.IGNORECASE)
 TAB = re.compile(r"^\s*applied(\s+jobs)?\s*(\(?\d+\)?)?\s*$", re.IGNORECASE)
-NEXT = re.compile(r"^\s*(next( page)?|load more|show more( jobs)?)\s*$", re.IGNORECASE)
+NEXT = re.compile(r"^\s*((go to )?(the )?next( page)?|(load|show|view|see) more( (applied )?jobs)?)\s*[›»>→]?\s*$", re.IGNORECASE)
+# "Applied", "Applied on Dec 23", "Applied 2 days ago", but not a title such as "Applied AI Engineer".
+APPLIED = re.compile(r"^\s*(you(['’]ve| have)? )?(already )?applied\s*($|[:|•·\d]|(on|today|yesterday|about|an?|just|"
+                     r"jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)\b)", re.IGNORECASE | re.MULTILINE)
 GUID = re.compile(r"/job-detail/([0-9a-f-]{36})", re.IGNORECASE)
-MAX_PAGES = 10
+MAX_PAGES = 25
+READ_SECONDS = 200   # main.py stops a sync after 300
 WAIT_SECONDS = 25
 
 # Each job once: its id, the link's text, and the text of its card (the largest element with links to this job only).
@@ -64,10 +68,25 @@ def _click(page, name: re.Pattern) -> bool:
     for role in ("tab", "link", "button"):
         found = page.get_by_role(role, name=name)
         for i in range(min(found.count(), 5)):
-            if found.nth(i).is_visible() and found.nth(i).is_enabled():
-                found.nth(i).click(timeout=10_000)
+            item = found.nth(i)
+            if item.is_visible() and item.is_enabled() and item.get_attribute("aria-disabled") != "true":
+                item.click(timeout=10_000)
                 return True
     return False
+
+
+def _turn_page(page, number: int) -> bool:
+    """Go to the next page of the list: a "Next" or "Show more" control, else the page's number."""
+    return _click(page, NEXT) or _click(page, re.compile(rf"^\s*((go to )?page )?{number}\s*$", re.IGNORECASE))
+
+
+def _total(page) -> int:
+    """How many applied jobs the tab says there are ("Applied Jobs (65)"), 0 if it doesn't."""
+    for role in ("tab", "link", "button"):
+        for name in page.get_by_role(role, name=TAB).all_inner_texts():
+            if m := re.search(r"\d+", name):
+                return int(m.group())
+    return 0
 
 
 def _note_page(page, what: str) -> None:
@@ -97,29 +116,39 @@ def read(page, log: dict[str, dict], pause=lambda: time.sleep(4)) -> tuple[str, 
         time.sleep(1)
     pause()
     jobs: dict[str, dict] = {}
-    for _ in range(MAX_PAGES):
-        before, height = len(jobs), 0
-        for _ in range(10):   # lists that grow while you scroll
+    pages, stop = 0, time.monotonic() + READ_SECONDS
+    while pages < MAX_PAGES and time.monotonic() < stop:
+        pages += 1
+        before, still = len(jobs), 0
+        for _ in range(40):   # lists that grow while you scroll, in the window or in a box of their own
+            seen = len(jobs)
             jobs.update({j["id"]: j for j in page.evaluate(READ_JS) if j["id"] not in jobs})
-            new_height = page.evaluate("document.body.scrollHeight")
-            if new_height == height:
+            still = still + 1 if len(jobs) == seen else 0
+            if still == 2 or time.monotonic() > stop:
                 break
-            height = new_height
-            page.mouse.wheel(0, 4000)
+            page.evaluate("""() => { const a = [...document.querySelectorAll('a[href*="/job-detail/"]')].pop();
+                                     if (a) a.scrollIntoView(); window.scrollTo(0, document.body.scrollHeight); }""")
             time.sleep(1)
-        if len(jobs) == before or not _click(page, NEXT):
+        if len(jobs) == before or not _turn_page(page, pages + 1):
             break
         pause()
+    total = _total(page)
     if not jobs:
         _note_page(page, "no jobs listed")
         return "no_applications", [], "Dice lists no applied jobs"
-    submitted = sum(1 for i in jobs if (log.get(i) or {}).get("Status") == "SUBMITTED")
-    applied_list = submitted * 2 >= len(jobs)
-    kept = [j for j in jobs.values() if applied_list or re.search(r"\bapplied\b", j["card"], re.IGNORECASE)]
-    _note_page(page, f"{len(jobs)} listed, {submitted} known as submitted, {len(kept)} kept")
+    sent = {i for i, row in log.items() if row.get("Status") == "SUBMITTED"}
+    submitted = len(sent & set(jobs))
+    says_applied = {i for i, j in jobs.items() if APPLIED.search(j["card"])}
+    # Once a job that was surely sent shows "Applied", a card without it is a saved or recommended job.
+    applied_list = not sent & says_applied and submitted * 2 >= len(jobs)
+    kept = [j for i, j in jobs.items() if applied_list or i in says_applied]
+    _note_page(page, f"{len(jobs)} listed on {pages} page(s), tab says {total or 'no number'}, {submitted} known as submitted, "
+                     f"{len(says_applied)} say applied, {len(kept)} kept")
     if not kept:
         return "other_page", [], "Dice's list could not be recognized as your applied jobs (see logs/dice_applied.log)"
-    return "applied_jobs", kept, f"{len(kept)} applied jobs listed"
+    missing = len(sent - {j["id"] for j in kept})
+    return "applied_jobs", kept, (f"{len(kept)}{f' of {total}' if total > len(kept) else ''} applied jobs read from {pages} page(s)"
+                                  + (f"; {missing} sent by JobAstra not seen on the list" if missing else ""))
 
 
 def confirm_unconfirmed(listed: set[str]) -> list[str]:
