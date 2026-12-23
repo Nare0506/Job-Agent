@@ -70,7 +70,9 @@ RUNS_PATH = BASE_DIR / "runs_log.csv"
 RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Skipped", "Low Score",
               "Tailored", "Submitted", "Needs You", "Errors", "Submitted Jobs", "Result"]
 SUBMITTED_STATUSES = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
-NEEDS_YOU_STATUSES = {"BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
+APPLY_YOURSELF = "APPLY_YOURSELF"   # resume ready, but the job's site is one where you send the application (sites.py)
+SKIPPED_SITE = "SKIPPED_SITE"       # the same kind of job, left out
+NEEDS_YOU_STATUSES = {APPLY_YOURSELF, "BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
 
 logger = logging.getLogger("job_agent")
 
@@ -104,6 +106,8 @@ RUN_TAILORED: list[dict] = []   # every job this run made a resume for, with its
 def log_application(job: Job, score: int | str, status: str, notes: str = "") -> None:
     """Append one row to applications_log.csv (creates the file with a header on first use)."""
     RUN_COUNTS[status] += 1
+    if status == "SKIPPED_LOW_SCORE" and notes.startswith(scraper.JUNIOR_NOTE):
+        RUN_COUNTS["_junior"] += 1
     if status in SUBMITTED_STATUSES:
         RUN_SUBMITTED.append(f"{job.company} - {job.title}")
     new_file = not LOG_PATH.exists()
@@ -212,6 +216,22 @@ def mark_applied(company: str) -> int:
             rows = [r for r in csv.DictReader(f) if company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
         if rows and rows[-1]["Status"] in SUBMITTED_STATUSES:
             print(f"Already noted: {rows[-1]['Title']} @ {rows[-1]['Company']} was submitted.")
+            return 1
+        ready = [r for r in latest_rows() if r.get("Status") == APPLY_YOURSELF
+                 and company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
+        if len(ready) > 1:
+            print(f"{len(ready)} jobs match \"{company}\". Type more of the name.")
+            for r in ready:
+                print(f"   {r['Company']} - {r['Title']}")
+            return 0
+        if ready:
+            r = ready[0]
+            pdf = (r.get("Notes") or "").split(" | ")[0]
+            log_application(Job(title=r["Title"], company=r["Company"], location="", url=r["URL"],
+                                apply_url=r.get("Apply URL") or r["URL"], description="", site=r.get("Site") or "", date_posted=""),
+                            r.get("Match Score") or "", "SUBMITTED",
+                            f"{pdf} | You submitted it by hand" if pdf.startswith("PDF: ") else "You submitted it by hand")
+            print(f"Noted as submitted by you: {r['Title']} @ {r['Company']}")
             return 1
     if len(found) != 1:
         print(f"{len(found)} waiting jobs match \"{company}\"." + (" Type more of the name." if found else ""))
@@ -421,17 +441,44 @@ def dice_waits() -> bool:
 LAST_DICE: list[float] = []   # when this run last sent an application on Dice
 
 
+MIN_PAUSE_TO_USE = 60   # seconds of Dice's pause that are worth starting an application elsewhere
+
+
+class AgentUnavailable(FatalAIError):
+    """The browser agent's AI models are used up or overloaded. Work that doesn't need the agent can go on."""
+
+
+def dice_pause_left(config: dict) -> float:
+    """Seconds until the next application on Dice."""
+    minutes = float(config.get("dice", {}).get("minutes_between_applications", 4))
+    return max(LAST_DICE[-1] + minutes * 60 - time.time(), 0) if LAST_DICE else 0
+
+
 async def dice_pace(config: dict) -> None:
     """Dice limits how fast one person can apply, so leave a few minutes between two applications."""
-    minutes = float(config.get("dice", {}).get("minutes_between_applications", 4))
-    if LAST_DICE and (wait := LAST_DICE[-1] + minutes * 60 - time.time()) > 0:
+    if (wait := dice_pause_left(config)) > 0:
         print(f"   Waiting {wait / 60:.1f} minutes: Dice limits how fast you can apply.", flush=True)
         await asyncio.sleep(wait)
 
 
+def skips_site(job: Job, config: dict) -> str:
+    """The site's name if this job can only be sent inside LinkedIn, Indeed or Monster and is left out, else "".
+    config.json "applier"."site_only_jobs": "skip" (default), or "hand_over" to get a resume and send it yourself."""
+    if config["applier"].get("site_only_jobs", "skip") == "hand_over":
+        return ""
+    return sites.apply_yourself(job.url, job.apply_url)
+
+
+def log_skipped_site(job: Job, score: int | str | None, board: str) -> None:
+    RUN_COUNTS[f"_only_on_{board}"] += 1
+    log_application(job, "" if score is None else score, SKIPPED_SITE,
+                    f"Can only be sent inside {board}, which doesn't allow bots. Not applied.")
+
+
 async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
                      args: argparse.Namespace, config: dict, profile: dict, needs_agent: bool = False) -> bool:
-    """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran.
+    """Ask (unless --yes), then open the browser and apply. Returns True if the job counts toward the run's maximum:
+    a browser session ran, or it was handed to you because its site is one where the agent doesn't apply.
 
     Unattended, a Dice job first gets the form script only. If that can't do it, the job is saved and comes back
     with needs_agent=True after all other Dice jobs, because the browser agent can use up the day's AI requests."""
@@ -442,6 +489,18 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     except ValueError:
         rel = resume_pdf.name
     pdf_note = f"PDF: {rel} | Reason: {reasoning}"
+    if board := skips_site(job, config):
+        forget_pending(job)
+        log_skipped_site(job, score, board)
+        return False
+    if board := sites.apply_yourself(job.url, job.apply_url):
+        notes = f"Resume ready. Apply on {board} yourself: {job.apply_url or job.url}"
+        print(f"   {notes}")
+        forget_pending(job)
+        log_application(job, score, APPLY_YOURSELF, f"{pdf_note} | {notes}")
+        RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning, "resume_pdf": resume_pdf,
+                             "cover_pdf": cover_pdf, "status": APPLY_YOURSELF, "notes": notes})
+        return True
     if not (args.yes or args.auto):
         choice = ask("   Open browser and apply? Review the PDFs first. [y/N/q]: ").lower()
         if choice == "q":
@@ -490,14 +549,14 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         # The free AI quota ran out mid-application: nothing was submitted, so try this job again next run.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
                          config["_full_print"])
-        raise FatalAIError("The Gemini free tier's limit (and the paid key's, if you have one) was reached while "
-                           "filling in an application. The run "
-                           "stopped; that job and the rest are tried again on the next run.")
+        raise AgentUnavailable("The Gemini free tier's limit (and the paid key's, if you have one) was reached while "
+                           "filling in an application. "
+                           "That job and the rest that need the browser agent are tried again on the next run.")
     if status == "ERROR" and ai_busy(notes):
         # Every model stayed overloaded. Nothing was submitted: keep the job and its PDFs for the next run.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
                          config["_full_print"])
-        raise FatalAIError("Gemini is overloaded right now, so the application could not be finished. Nothing was "
+        raise AgentUnavailable("Gemini is overloaded right now, so the application could not be finished. Nothing was "
                            "submitted. The job is saved and is tried again first on the next run.")
     if status == RETRY_BROWSER:
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
@@ -572,6 +631,9 @@ class Scorer:
 async def tailor_and_apply(job: Job, score: int, reasoning: str, tailor: Tailor, args: argparse.Namespace, config: dict,
                            profile: dict) -> bool:
     """Make the resume and cover letter, then (unless it's a dry run) apply. True if a browser session ran."""
+    if board := skips_site(job, config):   # no AI requests for a job that isn't sent
+        log_skipped_site(job, score, board)
+        return False
     ai_costs.current_job = f"{job.company} - {job.title}"
     resume_name, cover_name = resume_file_names(profile, config)
     target = int(config["tailoring"].get("target_resume_score", 8))
@@ -748,13 +810,29 @@ async def run(args: argparse.Namespace) -> int:
         queue = [] if args.dry_run else load_queue()
         waiting = {i["job_obj"].key for i in load_pending()} | {i["job_obj"].key for i in queue}
         names = {i["job_obj"].identity for i in queue if i["job_obj"].identity}
-        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice"))
+        search = config["search"]
+        if config["applier"].get("site_only_jobs", "skip") != "hand_over" and "linkedin" in search.get("sites", []):
+            # jobspy gives no employer link for LinkedIn jobs, so all of them would be left out.
+            search = {**search, "sites": [s for s in search["sites"] if s != "linkedin"]}
+            RUN_COUNTS["_no_linkedin"] = 1
+            print("LinkedIn is not searched: its jobs can only be sent inside LinkedIn, which doesn't allow bots.")
+        jobs = [j for j in fetch_jobs(search, LOG_PATH, config.get("dice"))
                 if j.key not in waiting and j.identity not in names]
         # Good matches whose application broke off last time go first (stable sort: the rest keep their order).
         unfinished = scraper.load_unfinished(LOG_PATH, min_score)
         jobs.sort(key=lambda j: -unfinished.get(j.key, 0))
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
+        left_out = [(i["job_obj"], i["score"]) for i in queue if skips_site(i["job_obj"], config)]
+        queue = [i for i in queue if not skips_site(i["job_obj"], config)]
+        if left_out:
+            save_queue(queue)
+        left_out += [(j, None) for j in jobs if skips_site(j, config)]
+        jobs = [j for j in jobs if not skips_site(j, config)]
+        for job, score in left_out:
+            log_skipped_site(job, score, skips_site(job, config))
+        if left_out:
+            print(f"Left out {len(left_out)} job(s) that can only be sent inside LinkedIn, Indeed or Monster.")
         if queue:
             print(f"{len(queue)} job(s) from earlier runs are still waiting in the queue.")
         if not jobs and not queue and not (args.auto and load_pending()):
@@ -783,41 +861,61 @@ async def run(args: argparse.Namespace) -> int:
                     item["score"], item["reasoning"] = fit.score, fit.reasoning
                     item["made_from"] = config["_resume_print"]
                 save_queue(queue)
-            ready = sorted((i for i in queue if i["score"] is not None),
-                           key=lambda i: (sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice", -i["score"]))
-            # Dice first: its form needs few AI requests, where one application elsewhere can need a hundred.
-            print(f"\n{len(ready)} job(s) to apply to: Dice first, best match first.")
+            ready = sorted((i for i in queue if i["score"] is not None), key=lambda i: -i["score"])
+            dice_jobs = [i for i in ready if is_dice(i["job_obj"])]
+            # Company sites need the browser agent, whose AI requests are few: first the sites where it can usually
+            # finish, last the jobs that you send yourself.
+            others = sorted((i for i in ready if not is_dice(i["job_obj"])),
+                            key=lambda i: (bool(sites.apply_yourself(i["job_obj"].url, i["job_obj"].apply_url)),
+                                           sites.often_stops_the_agent(i["job_obj"].apply_url)))
+            print(f"\n{len(ready)} job(s) to apply to: {len(dice_jobs)} on Dice, {len(others)} on other sites.")
             hours = float(config.get("schedule", {}).get("max_run_hours", 5))
-            saved_done = False
-            for n, item in enumerate(ready, 1):
-                if not saved_done and not is_dice(item["job_obj"]):
+            out_of_time = lambda: datetime.now() - run_started > timedelta(hours=hours)
+            saved_done, n = False, 0
+            agent_out: AgentUnavailable | None = None   # the browser agent has no AI requests left; the Dice script needs none
+            while applied < max_apps and not out_of_time():
+                use_dice = bool(dice_jobs) and not dice_waits()
+                if not use_dice and not saved_done and not agent_out:
                     saved_done = True
-                    applied += await retry_pending(load_pending(), max_apps - applied, args, config, profile)
-                if applied >= max_apps:
-                    print(f"\nReached max applications for this run ({max_apps}).")
+                    try:
+                        applied += await retry_pending(load_pending(), max_apps - applied, args, config, profile)
+                    except AgentUnavailable as exc:
+                        agent_out = exc
+                    continue
+                # Dice wants a few minutes between two applications: use them for a company site.
+                if others and not agent_out and (not use_dice or dice_pause_left(config) > MIN_PAUSE_TO_USE):
+                    item = others.pop(0)
+                elif use_dice:
+                    item = dice_jobs.pop(0)
+                else:
                     break
-                if datetime.now() - run_started > timedelta(hours=hours):
-                    print(f"\nThis run has taken {hours:g} hours, so it stops here.")
-                    break
+                n += 1
                 job = item["job_obj"]
-                if is_dice(job) and dice_waits():
-                    continue   # stays in the queue
                 print(f"\n[{n}/{len(ready)}] {job.title} @ {job.company} ({job.location})\n"
                       f"   Match score: {item['score']}/10 - {item['reasoning']}")
                 try:
                     applied += await tailor_and_apply(job, item["score"], item["reasoning"], tailor, args, config, profile)
-                except (FatalAPIError, StopRun):
+                except (FatalAPIError, StopRun) as exc:
                     if job.key in {i["job_obj"].key for i in load_pending()}:   # saved with its PDFs instead
                         queue.remove(item)
                         save_queue(queue)
-                    raise
+                    if not isinstance(exc, AgentUnavailable):
+                        raise
+                    agent_out = exc
+                    print(f"   {exc}")
+                    continue
                 queue.remove(item)
                 save_queue(queue)
-            if not saved_done and applied < max_apps and datetime.now() - run_started <= timedelta(hours=hours):
-                applied += await retry_pending(load_pending(), max_apps - applied, args, config, profile)
+            if applied >= max_apps:
+                print(f"\nReached max applications for this run ({max_apps}).")
+            elif out_of_time():
+                print(f"\nThis run has taken {hours:g} hours, so it stops here.")
             left = sum(1 for i in queue if i["score"] is not None)
             if left:
                 print(f"\n{left} matching job(s) stay in the queue for the next run.")
+            RUN_COUNTS["_waiting"] = left + len(load_pending())
+            if agent_out:
+                raise agent_out
             if limit and not applied:
                 raise limit
         else:
@@ -861,7 +959,7 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
         "Duplicates Skipped": c["_duplicates"],
         "Low Score": c["SKIPPED_LOW_SCORE"],
         "Tailored": c["TAILORED_DRY_RUN"] + sum(v for k, v in c.items() if not k.startswith("_")
-                                                and k not in {"SKIPPED_LOW_SCORE", "ERROR", "TAILORED_DRY_RUN"}),
+                                                and k not in {"SKIPPED_LOW_SCORE", SKIPPED_SITE, "ERROR", "TAILORED_DRY_RUN"}),
         "Submitted": sum(c[s] for s in SUBMITTED_STATUSES),
         "Needs You": sum(c[s] for s in NEEDS_YOU_STATUSES),
         "Errors": c["ERROR"] + c["RETRY_BROWSER"],
@@ -883,6 +981,24 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
     print(f"\nThis run: {row['Submitted']} submitted{unsure}, {row['Needs You']} need you, {row['Errors']} errors, "
           f"{row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled earlier were skipped).")
     return row
+
+
+def left_out_lines() -> list[str]:
+    """What this run did not apply to, and why, for the email."""
+    c = RUN_COUNTS
+    lines = [f"{c[k]} can only be sent inside {k.removeprefix('_only_on_')}, which doesn't allow bots"
+             for k in sorted(c) if k.startswith("_only_on_") and c[k]]
+    if c["_junior"]:
+        lines.append(f"{c['_junior']} entry-level or low-paid")
+    if low := c["SKIPPED_LOW_SCORE"] - c["_junior"]:
+        lines.append(f"{low} below your match score")
+    if c["_duplicates"]:
+        lines.append(f"{c['_duplicates']} already handled in an earlier run")
+    if c["_waiting"]:
+        lines.append(f"{c['_waiting']} saved for the next run")
+    if c["_no_linkedin"]:
+        lines.append("LinkedIn was not searched: its jobs can only be sent inside LinkedIn, which doesn't allow bots")
+    return lines
 
 
 def profile_name() -> str:
@@ -932,6 +1048,8 @@ def report(days: int = 7) -> None:
         print(f"\nNeed you today (python main.py --finish goes through them with you): {len(needs_today)}")
         for line in needs_today:
             print(f"   {line}")
+    if skipped := sum(1 for r in latest_rows() if r.get("Status") == SKIPPED_SITE and (r.get("Date") or "")[:10] == today):
+        print(f"\nLeft out today, because they can only be sent inside LinkedIn, Indeed or Monster: {skipped}")
     print(f"\nLast {days} days:")
     print("   Date         Submitted  Needs you")
     for n in range(days):
@@ -1028,7 +1146,7 @@ def main() -> None:
         row = record_run(args, started, result)
         if args.email:
             from mailer import email_results
-            email_results(RUN_TAILORED, row, result, profile_name())
+            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines())
         if args.auto:
             notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))

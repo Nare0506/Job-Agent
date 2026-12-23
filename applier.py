@@ -42,6 +42,7 @@ from pydantic import BaseModel
 
 from answers import AnswerDesk, email_configured, fetch_verification_code
 import dice_form
+import sites
 from browser_profile import browser_executable, close_profile_browser, free_profile, profile_dir, profile_in_use
 from gemini_browser import PatientChatGoogle
 from scraper import Job
@@ -200,12 +201,15 @@ def _task_prompt(job: Job, profile: dict, resume_pdf: Path, cover_letter_pdf: Pa
         nobody = """
 - For a login wall or CAPTCHA, call ask_human. If the human cannot help, finish with status
   'blocked' or 'login_required'."""
+    board = sites.apply_yourself(job.url)
+    listing = (f"(Found on {board}. Never open {board}: work only from the application URL above.)" if board else
+               f"(Job board listing, if the URL above is not an application form: {job.url})")
     return f"""
 You are filling out a job application on behalf of the candidate.
 
 Job: {job.title} at {job.company}
 Application URL: {job.apply_url}
-(Job board listing, if the URL above is not an application form: {job.url})
+{listing}
 
 Files (absolute paths; upload with upload_file(selector, path)):
 - Resume PDF: {resume_pdf.resolve()}
@@ -249,6 +253,8 @@ Hard rules:
 - If the site emails a verification / security code, call get_email_verification_code.
 - If the page says you already applied to this job, finish with status 'not_submitted' and
   notes starting with 'ALREADY_APPLIED'.
+- Never apply on, or log in to, LinkedIn, Indeed or Monster, and don't use buttons such as "Apply with LinkedIn"
+  or "Apply with Indeed". If there is no other way to apply, finish with status 'blocked' and say so.
 - Never create accounts with passwords, never pay anything, never accept terms beyond the standard
   application consent checkbox.
 - Report status 'submitted' only if you clicked Submit after APPROVED and saw a confirmation.
@@ -300,6 +306,8 @@ async def _apply(
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     form_only: only the Dice script, never the browser agent; FORM_NOT_KNOWN if the script can't do it.
     """
+    if board := sites.apply_yourself(job.url, job.apply_url):   # main.py hands these to you before it gets here
+        return "BLOCKED", f"Nothing was sent. Apply on {board} yourself: {job.apply_url or job.url}"
     state = {"approval_requested": False, "approved": False, "started": datetime.now().astimezone()}
     desk = AnswerDesk(job, profile, master_resume, answer_model or model, backend=answer_backend)
 

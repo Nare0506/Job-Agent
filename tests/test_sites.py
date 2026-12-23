@@ -49,3 +49,20 @@ def test_describe_old_rows_without_apply_url():
     info = sites.describe("https://www.indeed.com/x", None, "")
     assert info["apply_where"] == "not recorded"
     assert info["needs_login"] is None
+
+
+@pytest.mark.parametrize("url,apply_url,board", [
+    ("https://www.linkedin.com/jobs/view/1", "https://www.linkedin.com/jobs/view/1", "LinkedIn"),
+    ("https://www.indeed.com/viewjob?jk=1", "", "Indeed"),
+    ("https://www.linkedin.com/jobs/view/1", "https://smartapply.indeed.com/x", "Indeed"),
+    ("https://www.indeed.com/viewjob?jk=1", "https://www.monster.com/job-openings/x", "Monster"),
+    ("https://www.indeed.com/viewjob?jk=1", "https://jobs.acme.com/apply?source=linkedin.com", ""),
+    ("https://www.dice.com/job-detail/1", "https://www.dice.com/job-detail/1", ""),
+])
+def test_apply_yourself(url, apply_url, board):
+    assert sites.apply_yourself(url, apply_url) == board
+
+
+def test_sites_that_often_stop_the_agent():
+    assert sites.often_stops_the_agent("https://acme.wd5.myworkdayjobs.com/x") and sites.often_stops_the_agent("https://jobs.lever.co/acme/1")
+    assert not sites.often_stops_the_agent("https://boards.greenhouse.io/acme/1") and not sites.often_stops_the_agent("https://notlever.co/1")

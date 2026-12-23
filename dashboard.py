@@ -170,6 +170,25 @@ def load_jobs() -> list[dict]:
 # Applications on job sites (portal_applications.csv, written by portals.py sync)
 # --------------------------------------------------------------------------------------
 def load_portal_apps() -> list[dict]:
+    """What the sync read on the sites, plus what the agent itself submitted there and the sync has not seen."""
+    apps = _synced_apps()
+    key = lambda portal, company, title: (portal, job_identity(company, title))
+    known = {key(a["portal"], a["company"], a["title"]) for a in apps} | {a["url"].lower() for a in apps if a["url"]}
+    for job in load_jobs():
+        if job["status"] != "SUBMITTED" or job["site"] not in PORTAL_NAMES or job["apply_where"] != job["site_name"]:
+            continue   # sent on the employer's own site, so it isn't in your account on the job site
+        if key(job["site"], job["company"], job["title"]) in known or (job["url"] and job["url"].lower() in known):
+            continue
+        apps.append({"id": len(apps), "portal": job["site"], "company": job["company"], "title": job["title"], "location": "",
+                     "date": job["date"][:10], "status": "Sent by JobAstra", "url": job["url"], "synced": ""})
+    return apps
+
+
+def job_identity(company: str, title: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", f"{company}|{title}".lower()).split())
+
+
+def _synced_apps() -> list[dict]:
     if not PORTAL_APPS_PATH.exists():
         return []
     apps = []

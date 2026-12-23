@@ -118,6 +118,20 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 `python dice.py` prints what these settings find right now, without scoring or applying. Applying
 on Dice needs your Dice login saved in the browser profile (`python portals.py login`).
 
+## LinkedIn, Indeed and Monster
+
+Indeed's terms prohibit automating Indeed Apply (https://www.indeed.com/legal), LinkedIn's prohibit bots, and Monster's
+prohibit robots and data mining (https://www.monster.com/inside/terms-of-use), so the agent never applies inside them.
+
+- **Indeed** is searched without your account. When a job links to the employer's own site, the agent applies there.
+- **Monster** is not searched.
+- **Jobs that can only be sent inside one of these sites** follow `applier.site_only_jobs` in `config.json`:
+  - `"skip"` (default): left out before any AI request and logged as `SKIPPED_SITE`. LinkedIn isn't searched, because
+    the search gives no employer link for its jobs.
+  - `"hand_over"`: LinkedIn is searched too. The agent makes the resume and cover letter, marks the job `APPLY_YOURSELF`
+    and emails you the link and PDFs. After you send one, run `python main.py --applied "Company name"`. These jobs come
+    last in a run and count toward its maximum.
+
 ## Which AI
 
 Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in `config.json`:
@@ -177,7 +191,7 @@ python main.py --report       # how many applications were submitted
 
 When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check the browser
 window, fix anything, solve any CAPTCHA, then type `y` to submit or anything else to abort.
-If the agent hits a login wall (e.g. LinkedIn Easy Apply) or a CAPTCHA, it shows
+If the agent hits a login wall or a CAPTCHA, it shows
 `THE BROWSER AGENT NEEDS YOU`: act in the browser window, then type `done`. Questions on the
 form are answered by the agent itself (see below).
 
@@ -257,7 +271,10 @@ If you checked that an unconfirmed application did not go through, `python main.
 If you submit a waiting job by hand, tell the agent with `python main.py --applied "Company name"`.
 
 **Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
-matches first, Dice before the other sites (its form needs few AI requests). Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
+matches first. Dice needs a few minutes between two applications, and the run uses them for company sites. If the AI
+requests for the browser agent run out, Dice goes on without it. Company sites that usually want an account or show a
+CAPTCHA (Workday, iCIMS, Taleo, SuccessFactors, Lever) come after the others. The email lists what was submitted, and how
+many jobs were left out and why. Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
 AI limits) stay in `job_queue.json` for 7 days and are applied to by the next runs.
 
 **Resume length.** A tailored resume keeps every role, project and bullet of the master resume. The AI writes the
@@ -345,7 +362,7 @@ JobAstra can show every application you've submitted on those five sites, in one
 python portals.py login        # or click "Log in to job sites" in the dashboard
 ```
 
-A Chrome window opens with a tab for each site's sign-in page. It's a separate Chrome
+A Chrome window opens with Dice's sign-in page (`--portal linkedin` opens another site's). It's a separate Chrome
 profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
 to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
 never sees or stores your passwords; the sites only leave their usual login cookies in that
@@ -361,7 +378,9 @@ python portals.py sync --portal linkedin   # one site only
 python portals.py list                     # print what's been synced
 ```
 
-A Chrome window opens on the same profile and visits each site's applied jobs page. Claude
+Sync reads **Dice only** unless you name another site, because LinkedIn, Indeed and Monster prohibit bots and can restrict
+your account; the dashboard asks before it opens one of the others. A Chrome window opens on the same profile and visits
+the applied jobs page. Claude
 reads the page text and returns company, title, location, date applied, status and link,
 saved to `portal_applications.csv`. Each row must appear in the page text (made-up rows are
 dropped). Running sync again updates statuses ("Viewed", "Not selected", ...) and adds new
@@ -385,14 +404,13 @@ one, override the steps in `config.json`, for example:
 Settings in `config.json` under `"portals"`: `enabled` (which sites), `model` (the Claude
 model that reads pages, default `claude-haiku-5-5`), `max_pages_per_site` and `headless`.
 
-**The applier uses the same profile,** so it's already logged in when it opens LinkedIn Easy
-Apply or Dice. Only one window can use the profile at a time. If the login window is still
+**The applier uses the same profile,** so it's already logged in when it opens Dice. Only one window can use the profile at a time. If the login window is still
 open when an application run starts, the run quits it for you (your logins are kept) before
 it scores anything. Don't sync during an application run.
 
 **Which site a job is from.** The Jobs table has a Site column: where the job was found
 (Indeed, LinkedIn, ...) and where the application opens. "applies on Indeed, login needed"
-means the agent applies inside Indeed, so you must be logged in to Indeed. "applies on
+means you send it yourself on Indeed. "applies on
 company.com" means it goes to the employer's own site and needs no job-site login (the
 employer's site may still ask you to make an account; the agent will ask you in that case).
 
@@ -429,7 +447,7 @@ GitHub runs them on every push and pull request.
 
 ## Log statuses
 
-`SUBMITTED`, `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
+`SUBMITTED`, `APPLY_YOURSELF` (resume ready, you send it on the job site), `SKIPPED_SITE`, `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
 was seen; check by hand), `ALREADY_APPLIED`, `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
 `SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
 happen; means the model broke the rule).

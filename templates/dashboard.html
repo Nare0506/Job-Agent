@@ -291,10 +291,10 @@
           border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
   .pill.SUBMITTED { --c: var(--green); }
-  .pill.TAILORED_DRY_RUN { --c: var(--blue); }
+  .pill.TAILORED_DRY_RUN, .pill.APPLY_YOURSELF { --c: var(--blue); }
   .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
   .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
-  .pill.SKIPPED_LOW_SCORE, .pill.JOB_CLOSED { --c: var(--slate); }
+  .pill.SKIPPED_LOW_SCORE, .pill.SKIPPED_SITE, .pill.JOB_CLOSED { --c: var(--slate); }
   .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
   .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
   .pill.applied { --c: var(--teal); }
@@ -460,11 +460,11 @@
     <div class="card-head">
       <div class="ico">🌐</div>
       <div class="grow"><h3>Applications on your job sites</h3>
-        <p>Everything you've applied to on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in once (you type your passwords into the sites yourself),
-          then Sync. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
+        <p>Everything the agent sent, and what Sync finds in your account, on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in to Dice once (you type your password into the site yourself),
+          then Sync, which reads Dice unless you pick another site. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
       <div class="row op">
-        <button id="portalLogin">🔑 Log in to job sites</button>
-        <select id="syncPortal"><option value="">All sites</option></select>
+        <button id="portalLogin">🔑 Log in to Dice</button>
+        <select id="syncPortal"><option value="">Dice only</option></select>
         <button class="primary" id="portalSync">⟳ Sync now</button>
       </div>
     </div>
@@ -483,7 +483,7 @@
         </tr></thead>
         <tbody id="paRows"></tbody>
       </table>
-      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to job sites", sign in to each site, quit that window, then click "Sync now".</p>
+      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to Dice", sign in, quit that window, then click "Sync now".</p>
     </div>
   </section>
 
@@ -567,6 +567,7 @@ const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
 
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
 const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
+  APPLY_YOURSELF: "Ready for you to apply", SKIPPED_SITE: "Left out: site doesn't allow bots",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by you", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
   BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
   JOB_CLOSED: "Job closed" };
@@ -612,9 +613,9 @@ async function loadJobs() {
 }
 
 const SUBMITTED = j => j.status === "SUBMITTED";
-const ATTENTION = j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
+const ATTENTION = j => /ERROR|YOURSELF|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
 const FINISHABLE = j => ["BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED"].includes(j.status) && !!j.resume_pdf;
-const TAILORED = j => !!j.resume_pdf || ["TAILORED_DRY_RUN", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
+const TAILORED = j => !!j.resume_pdf || ["TAILORED_DRY_RUN", "APPLY_YOURSELF", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
   "LOGIN_REQUIRED", "BLOCKED", "RETRY_BROWSER", "SUBMITTED_WITHOUT_APPROVAL"].includes(j.status);
 
 function renderStats() {
@@ -762,7 +763,7 @@ async function loadPortalApps() {
   const names = Object.entries(pa.portals);
   for (const id of ["syncPortal", "paPortal"]) {
     const sel = $(id), cur = sel.value;
-    sel.replaceChildren(el("option", { value: "", text: "All sites" }), ...names.map(([k, n]) => el("option", { value: k, text: n })));
+    sel.replaceChildren(el("option", { value: "", text: id === "syncPortal" ? "Dice only" : "All sites" }), ...names.filter(([k]) => id !== "syncPortal" || k !== "dice").map(([k, n]) => el("option", { value: k, text: n })));
     sel.value = cur;
   }
   const statuses = [...new Set(pa.apps.map(a => a.status))].sort();
@@ -797,7 +798,7 @@ function renderPortalApps() {
     return el("tr", {}, el("td", { class: "muted nowrap", text: a.date || "-" }),
               el("td", {}, el("span", { class: "pill portal " + a.portal, text: pa.portals[a.portal] || a.portal })),
               el("td", { class: "company" }, avatar(a.company), a.company), el("td", {}, title), el("td", { class: "muted", text: a.location }),
-              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced }));
+              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced || "-" }));
   }));
 }
 document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
@@ -806,6 +807,8 @@ document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
 });
 ["paSearch", "paPortal", "paStatus"].forEach(id => $(id).addEventListener("input", renderPortalApps));
 async function startPortal(action) {
+  const site = $("syncPortal").value;
+  if (action === "sync" && site && !confirm(`${pa.portals[site]} may restrict accounts that are read by a program. Sync it anyway?`)) return;
   const r = await post("/api/portals/" + action, { portal: action === "sync" ? $("syncPortal").value : "" });
   if (r.ok) { offset = 0; $("out").textContent = ""; $("out").scrollIntoView({ behavior: "smooth", block: "center" }); poll(); }
 }

@@ -53,7 +53,7 @@ def test_emails_tailored_resumes_with_pdfs(mailbox, tmp_path):
     assert msg["To"] == "jane@gmail.com" and msg["Subject"] == "JobAstra: 2 resumes for you to apply with"
     body = msg.get_body(("plain",)).get_content()
     assert "Hi Jane," in body and "DevOps Engineer at Acme Corp" in body and "8/10" in body
-    assert "https://www.linkedin.com/jobs/view/123" in body
+    assert "https://acme.com/jobs/123" in body
     names = [p.get_filename() for p in msg.iter_attachments()]
     assert names == ["Acme_Corp_Resume.pdf", "Acme_Corp_Cover_Letter.pdf", "Beta_Co_Resume.pdf", "Beta_Co_Cover_Letter.pdf"]
 
@@ -86,3 +86,11 @@ def test_apply_mode_summary(mailbox, tmp_path):
     assert msg["Subject"] == "JobAstra: 1 submitted, 1 resume for you to apply with"
     body = msg.get_body(("plain",)).get_content()
     assert "   Submitted\n" in body and "Needs you: the site wants you to log in" in body
+
+
+def test_report_lists_submitted_first_and_what_was_left_out(mailbox, tmp_path):
+    items = [{**tailored(tmp_path), "status": "BLOCKED"}, {**tailored(tmp_path, "Beta"), "status": "SUBMITTED"}]
+    assert mailer.email_results(items, {"New Jobs": 4}, "ok", left_out=["3 below your match score"]) is True
+    body = mailbox[0]["msg"].get_body(("plain",)).get_content()
+    assert body.index("at Beta") < body.index("at Acme Corp") and "Not applied to:\n   3 below your match score" in body
+    assert mailer.email_results([], {}, "ok", left_out=["3 below your match score"]) is True

@@ -11,9 +11,8 @@ Uses the same mailbox settings as the emailed-code reader in .env (for Gmail, an
     EMAIL_SMTP_HOST=              # optional: default smtp.gmail.com for Gmail addresses
     EMAIL_SMTP_PORT=465           # optional: 465 (SSL) or 587 (STARTTLS)
 
-One email per run that tailored something (or that stopped with an error), with each job's link,
-match score and reason, and its resume + cover letter PDFs attached. Runs that found nothing new
-send nothing.
+One email per run, with each job's result, link, match score and reason, its resume + cover letter
+PDFs attached, and how many jobs were left out and why. Runs that found nothing at all send nothing.
 """
 
 from __future__ import annotations
@@ -56,6 +55,7 @@ def _attachment_name(company: str, kind: str, original: Path) -> str:
 
 STATUS_TEXT = {
     "TAILORED": "Resume ready: apply with the attached PDFs",
+    "APPLY_YOURSELF": "Resume ready: open the link and apply with the attached PDFs (the agent doesn't apply on this site)",
     "SUBMITTED": "Submitted",
     "APPROVED_UNCONFIRMED": "Submitted, but no confirmation page was seen: check it",
     "JOB_CLOSED": "The job no longer accepts applications",
@@ -68,7 +68,9 @@ STATUS_TEXT = {
 SUBMITTED = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
 
 
-def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict) -> EmailMessage:
+def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict,
+                  left_out: list[str] | None = None) -> EmailMessage:
+    tailored = sorted(tailored, key=lambda t: t.get("status") not in SUBMITTED)   # what was sent comes first
     n = len(tailored)
     submitted = sum(1 for t in tailored if t.get("status") in SUBMITTED)
     ready = sum(1 for t in tailored if t.get("status", "TAILORED") not in SUBMITTED | {"ALREADY_APPLIED", "JOB_CLOSED"})
@@ -96,6 +98,8 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
                   f"   {STATUS_TEXT.get(status, status)}",
                   f"   Match: {item['score']}/10. {item['reasoning']}",
                   f"   Link: {job.apply_url or job.url}", ""]
+    if left_out:
+        lines += ["Not applied to:", *(f"   {line}" for line in left_out), ""]
     if n > MAX_ATTACHED_JOBS:
         lines.append(f"PDFs are attached for the first {MAX_ATTACHED_JOBS}; the rest are on the server in output/.")
 
@@ -113,15 +117,16 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
     return msg
 
 
-def email_results(tailored: list[dict], row: dict, result: str, name: str = "") -> bool:
+def email_results(tailored: list[dict], row: dict, result: str, name: str = "",
+                  left_out: list[str] | None = None) -> bool:
     """Send the run's tailored resumes. Returns True if an email was sent."""
-    if not tailored and result == "ok":
+    if not tailored and not left_out and result == "ok":
         return False
     settings = smtp_settings()
     if not settings:
         print("Not emailing the results: set EMAIL_IMAP_USER and EMAIL_IMAP_PASSWORD in .env (see mailer.py).")
         return False
-    msg = build_message(tailored, row, result, name, settings)
+    msg = build_message(tailored, row, result, name, settings, left_out)
     try:
         context = ssl.create_default_context()
         if settings["port"] == 465:

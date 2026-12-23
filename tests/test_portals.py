@@ -151,3 +151,7 @@ def test_login_done_closes_the_window(sandbox, monkeypatch):
     proc = _login(sandbox, monkeypatch, "exec sleep 60")
     out = proc.communicate("done\n", timeout=30)[0]
     assert proc.returncode == 0 and "Closing the login window" in out
+
+
+def test_only_dice_is_opened_unless_you_name_a_site():
+    assert portals.default_sites(portals.load_settings()) == ["dice"]

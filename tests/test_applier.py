@@ -323,3 +323,13 @@ def test_run_that_was_killed_after_approval_does_not_send_the_job_again(run_appl
 def test_finished_applications_leave_no_mark(run_apply):
     run_apply(fake_agent(outcome("submitted"), approve=True))
     assert applier._started() == {}
+
+
+def test_never_opens_linkedin_indeed_or_monster(run_apply, profile, tmp_path):
+    from applier import _task_prompt
+    FakeBrowser.instances.clear()
+    li = "https://www.linkedin.com/jobs/view/9"
+    status, _ = asyncio.run(applier.apply_to_job(make_job(url=li, apply_url=li), profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "x"))
+    assert status == "BLOCKED" and FakeBrowser.instances == []
+    prompt = _task_prompt(make_job(url=li, apply_url="https://acme.com/1"), profile, tmp_path / "r.pdf", tmp_path / "c.pdf", "x", True)
+    assert li not in prompt and "Never open LinkedIn" in prompt
