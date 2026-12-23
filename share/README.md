@@ -16,7 +16,9 @@ Later, on the server:
 | --- | --- |
 | `jobastra-share off` | Takes the page off the internet |
 | `jobastra-share on` | Puts it back, with the same password |
-| `jobastra-share password` | Makes a new password; the old one stops working |
+| `jobastra-share password` | Asks for a new password, or makes a random one; the old one stops working |
+
+After 10 wrong passwords in 10 minutes, an address is blocked for an hour.
 
 The page is separate from the agent: it lives in `/opt/jobastra-share` and `/var/www/jobastra-share`,
 updates every 2 minutes, and changes nothing in the `job-agent` folder. To update the page itself,
