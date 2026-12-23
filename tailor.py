@@ -501,9 +501,9 @@ def _styles():
         "name": ParagraphStyle("name", parent=base["Title"], fontSize=18, spaceAfter=2, alignment=TA_CENTER),
         "contact": ParagraphStyle("contact", parent=base["Normal"], fontSize=10, alignment=TA_CENTER,
                                   textColor=colors.HexColor("#444444")),
-        "h2": ParagraphStyle("h2", parent=base["Heading2"], fontSize=12.5, spaceBefore=10, spaceAfter=3,
+        "h2": ParagraphStyle("h2", parent=base["Heading2"], fontSize=12.5, spaceBefore=10, spaceAfter=3, keepWithNext=1,
                              textColor=colors.HexColor("#1F3A5F")),
-        "role": ParagraphStyle("role", parent=base["Normal"], fontSize=11, leading=14.5, spaceBefore=7),
+        "role": ParagraphStyle("role", parent=base["Normal"], fontSize=11, leading=14.5, spaceBefore=7, keepWithNext=1),
         "body": ParagraphStyle("body", parent=base["Normal"], fontSize=10.5, leading=14),
         "letter": ParagraphStyle("letter", parent=base["Normal"], fontSize=10.5, leading=15, spaceAfter=10),
     }
