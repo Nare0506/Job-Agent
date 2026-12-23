@@ -271,7 +271,10 @@ If you checked that an unconfirmed application did not go through, `python main.
 If you submit a waiting job by hand, tell the agent with `python main.py --applied "Company name"`.
 
 **Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
-matches first, Dice before the other sites (its form needs few AI requests). Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
+matches first. Dice needs a few minutes between two applications, and the run uses them for company sites. If the AI
+requests for the browser agent run out, Dice goes on without it. Company sites that usually want an account or show a
+CAPTCHA (Workday, iCIMS, Taleo, SuccessFactors, Lever) come after the others. The email lists what was submitted, and how
+many jobs were left out and why. Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
 AI limits) stay in `job_queue.json` for 7 days and are applied to by the next runs.
 
 **Resume length.** A tailored resume keeps every role, project and bullet of the master resume. The AI writes the
@@ -359,7 +362,7 @@ JobAstra can show every application you've submitted on those five sites, in one
 python portals.py login        # or click "Log in to job sites" in the dashboard
 ```
 
-A Chrome window opens with a tab for each site's sign-in page. It's a separate Chrome
+A Chrome window opens with Dice's sign-in page (`--portal linkedin` opens another site's). It's a separate Chrome
 profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
 to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
 never sees or stores your passwords; the sites only leave their usual login cookies in that
@@ -375,7 +378,9 @@ python portals.py sync --portal linkedin   # one site only
 python portals.py list                     # print what's been synced
 ```
 
-A Chrome window opens on the same profile and visits each site's applied jobs page. Claude
+Sync reads **Dice only** unless you name another site, because LinkedIn, Indeed and Monster prohibit bots and can restrict
+your account; the dashboard asks before it opens one of the others. A Chrome window opens on the same profile and visits
+the applied jobs page. Claude
 reads the page text and returns company, title, location, date applied, status and link,
 saved to `portal_applications.csv`. Each row must appear in the page text (made-up rows are
 dropped). Running sync again updates statuses ("Viewed", "Not selected", ...) and adds new

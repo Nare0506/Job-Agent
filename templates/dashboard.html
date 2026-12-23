@@ -460,11 +460,11 @@
     <div class="card-head">
       <div class="ico">🌐</div>
       <div class="grow"><h3>Applications on your job sites</h3>
-        <p>Everything you've applied to on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in once (you type your passwords into the sites yourself),
-          then Sync. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
+        <p>Everything the agent sent, and what Sync finds in your account, on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in to Dice once (you type your password into the site yourself),
+          then Sync, which reads Dice unless you pick another site. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
       <div class="row op">
-        <button id="portalLogin">🔑 Log in to job sites</button>
-        <select id="syncPortal"><option value="">All sites</option></select>
+        <button id="portalLogin">🔑 Log in to Dice</button>
+        <select id="syncPortal"><option value="">Dice only</option></select>
         <button class="primary" id="portalSync">⟳ Sync now</button>
       </div>
     </div>
@@ -483,7 +483,7 @@
         </tr></thead>
         <tbody id="paRows"></tbody>
       </table>
-      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to job sites", sign in to each site, quit that window, then click "Sync now".</p>
+      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to Dice", sign in, quit that window, then click "Sync now".</p>
     </div>
   </section>
 
@@ -763,7 +763,7 @@ async function loadPortalApps() {
   const names = Object.entries(pa.portals);
   for (const id of ["syncPortal", "paPortal"]) {
     const sel = $(id), cur = sel.value;
-    sel.replaceChildren(el("option", { value: "", text: "All sites" }), ...names.map(([k, n]) => el("option", { value: k, text: n })));
+    sel.replaceChildren(el("option", { value: "", text: id === "syncPortal" ? "Dice only" : "All sites" }), ...names.filter(([k]) => id !== "syncPortal" || k !== "dice").map(([k, n]) => el("option", { value: k, text: n })));
     sel.value = cur;
   }
   const statuses = [...new Set(pa.apps.map(a => a.status))].sort();
@@ -798,7 +798,7 @@ function renderPortalApps() {
     return el("tr", {}, el("td", { class: "muted nowrap", text: a.date || "-" }),
               el("td", {}, el("span", { class: "pill portal " + a.portal, text: pa.portals[a.portal] || a.portal })),
               el("td", { class: "company" }, avatar(a.company), a.company), el("td", {}, title), el("td", { class: "muted", text: a.location }),
-              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced }));
+              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced || "-" }));
   }));
 }
 document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
@@ -807,6 +807,8 @@ document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
 });
 ["paSearch", "paPortal", "paStatus"].forEach(id => $(id).addEventListener("input", renderPortalApps));
 async function startPortal(action) {
+  const site = $("syncPortal").value;
+  if (action === "sync" && site && !confirm(`${pa.portals[site]} may restrict accounts that are read by a program. Sync it anyway?`)) return;
   const r = await post("/api/portals/" + action, { portal: action === "sync" ? $("syncPortal").value : "" });
   if (r.ok) { offset = 0; $("out").textContent = ""; $("out").scrollIntoView({ behavior: "smooth", block: "center" }); poll(); }
 }

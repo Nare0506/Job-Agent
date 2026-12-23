@@ -188,3 +188,17 @@ def test_finish_run_never_submits_by_itself(client, monkeypatch):
     monkeypatch.setattr(dashboard, "_start_run", lambda cmd: started.append(cmd) or dashboard.jsonify({}))
     client.post("/api/run", json={"finish": True, "auto": True}, headers=auth())
     assert started[0][-1] == "--finish" and "--auto" not in started[0]
+
+
+def test_sites_show_what_the_agent_sent_there_without_a_sync(client, sandbox):
+    dice = lambda n, company, status: {"Date": "2026-12-22 16:00", "Company": company, "Title": "SRE", "Status": status, "Site": "dice",
+                                       "URL": f"https://www.dice.com/job-detail/{n}", "Apply URL": f"https://www.dice.com/job-detail/{n}"}
+    write_log(sandbox, [dice(1, "Acme", "SUBMITTED"), dice(2, "Beta", "SUBMITTED"), dice(3, "Gamma", "BLOCKED"),
+                        {"Company": "Own Site", "Title": "SRE", "Status": "SUBMITTED", "Site": "indeed",
+                         "URL": "https://www.indeed.com/viewjob?jk=1", "Apply URL": "https://own.com/1"}])
+    with (sandbox / "portal_applications.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["Portal", "Company", "Title", "URL", "Status"])
+        w.writeheader()
+        w.writerow({"Portal": "dice", "Company": "Acme", "Title": "SRE", "URL": "", "Status": "Viewed"})
+    apps = client.get("/api/portal-apps").get_json()["apps"]
+    assert [(a["portal"], a["company"], a["status"]) for a in apps] == [("dice", "Acme", "Viewed"), ("dice", "Beta", "Sent by JobAstra")]

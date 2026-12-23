@@ -61,3 +61,8 @@ def test_describe_old_rows_without_apply_url():
 ])
 def test_apply_yourself(url, apply_url, board):
     assert sites.apply_yourself(url, apply_url) == board
+
+
+def test_sites_that_often_stop_the_agent():
+    assert sites.often_stops_the_agent("https://acme.wd5.myworkdayjobs.com/x") and sites.often_stops_the_agent("https://jobs.lever.co/acme/1")
+    assert not sites.often_stops_the_agent("https://boards.greenhouse.io/acme/1") and not sites.often_stops_the_agent("https://notlever.co/1")

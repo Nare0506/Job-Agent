@@ -59,6 +59,15 @@ def apply_yourself(url: str, apply_url: str = "") -> str:
     return next((site_name(key) for key in APPLY_YOURSELF_SITES if key in parts), "")
 
 
+# Workday, iCIMS, Taleo and SuccessFactors usually want an account with a password, and Lever shows a CAPTCHA to
+# applicants it doubts. The agent stops at both, so these jobs come after the other company sites.
+_OFTEN_STOPS = ("myworkdayjobs.com", "myworkdaysite.com", "icims.com", "taleo.net", "successfactors.com", "lever.co")
+
+
+def often_stops_the_agent(apply_url: str) -> bool:
+    return f".{_host(apply_url)}".endswith(tuple(f".{h}" for h in _OFTEN_STOPS))
+
+
 def _login_state(key: str) -> str:
     """What the last `portals.py sync` saw on that site: 'yes', 'no' or 'unknown'."""
     try:

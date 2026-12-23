@@ -2,8 +2,8 @@
 portals.py - See every application you've submitted on LinkedIn, Indeed, Dice, Monster and
 ZipRecruiter, in one list.
 
-    python portals.py login                     # once: log in to each site by hand
-    python portals.py sync                      # read your "Applied jobs" pages
+    python portals.py login                     # once: log in to Dice by hand
+    python portals.py sync                      # read your "Applied jobs" page on Dice
     python portals.py sync --portal linkedin    # just one site (repeat --portal for more)
     python portals.py list                      # print what's been synced
 
@@ -62,6 +62,9 @@ logger = logging.getLogger("portals")
 APPS_PATH = BASE_DIR / "portal_applications.csv"
 STATE_PATH = BASE_DIR / "portal_sync_state.json"
 FIELDS = ["Portal", "Company", "Title", "Location", "Date Applied", "Status", "URL", "First Seen", "Last Synced"]
+
+# Read (and opened for login) when no site is named. The others prohibit bots, so they are opened only when you name them.
+DEFAULT_SITES = ("dice",)
 
 LOGIN_MARKER = "LOG IN TO YOUR JOB SITES"
 
@@ -370,9 +373,16 @@ def sync_portal(context, reader: Reader, key: str, site: dict, max_pages: int) -
         page.close()
 
 
+def default_sites(settings: dict) -> list[str]:
+    return [p for p in settings["enabled"] if p in DEFAULT_SITES]
+
+
 def run_sync(portals: list[str], max_pages: int | None = None) -> int:
     settings = load_settings()
-    portals = portals or settings["enabled"]
+    portals = portals or default_sites(settings)
+    if not portals:
+        print("No site to sync: name one with --portal.")
+        return 2
     unknown = [p for p in portals if p not in settings["sites"]]
     if unknown:
         print(f"Unknown portal(s): {', '.join(unknown)}. Choose from: {', '.join(settings['sites'])}")
@@ -402,8 +412,7 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
             executable_path=browser_executable(),
             headless=settings["headless"],
             no_viewport=True,
-            ignore_default_args=["--enable-automation"],
-            args=["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check",
+            args=["--no-first-run", "--no-default-browser-check",
                   *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])],
         )
         try:
@@ -461,7 +470,7 @@ def browser_failure(code: int, errors) -> str:
 
 def run_login(portals: list[str]) -> int:
     settings = load_settings()
-    portals = portals or settings["enabled"]
+    portals = portals or default_sites(settings)
     if profile_in_use():
         print("The saved browser profile is already open. Use that window to log in, or close it and try again.")
         return 2

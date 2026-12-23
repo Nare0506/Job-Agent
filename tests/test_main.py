@@ -555,7 +555,7 @@ def test_break_that_dice_asks_for_is_taken(pipeline, sandbox, waits):
     pipeline.jobs = [dice_job(c) for c in "ABCD"] + jobs("Indeed Co")
     pipeline.results = {"B": ("DICE_BREAK", "x")}
     pipeline.run(auto=True)
-    assert [c for c, _ in pipeline.applied] == ["A", "B", "Indeed Co"]
+    assert [c for c, _ in pipeline.applied] == ["A", "Indeed Co", "B"]
     assert "B" not in {r["Company"] for r in log_rows(sandbox)}
     main.RUN_COUNTS.clear()
     pipeline.jobs, pipeline.results = [], {}
@@ -682,3 +682,35 @@ def test_a_job_you_sent_yourself_can_be_noted(pipeline, sandbox, hand_over):
     assert main.mark_applied("acme") == 0 and main.mark_applied("acme two") == 1
     last = log_rows(sandbox)[-1]
     assert (last["Company"], last["Status"]) == ("Acme Two", "SUBMITTED") and last["Notes"].startswith("PDF: ")
+
+
+# ---- company sites next to Dice ----------------------------------------------------------
+def test_company_sites_use_the_pauses_between_dice_applications(pipeline, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"] + jobs("Good", "Best") + [
+        make_job(company="Wd", url="https://www.indeed.com/viewjob?jk=9", apply_url="https://x.wd5.myworkdayjobs.com/1", site="indeed")]
+    FakeTailor.scores = {"Best": 9, "Good": 7, "Wd": 10}
+    assert pipeline.run(auto=True) == 0
+    # The clock only moves in sleep() here, so every pause is long enough for all company sites.
+    assert [c for c, _ in pipeline.applied] == ["A", "Best", "Good", "Wd", "B", "C"]
+
+
+def test_dice_goes_on_when_the_browser_agent_runs_out_of_ai_requests(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"] + jobs("One", "Two")
+    pipeline.results = {"One": ("ERROR", "429 RESOURCE_EXHAUSTED")}
+    with pytest.raises(main.FatalAPIError):   # the report says that the limit was reached
+        pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["A", "One", "B", "C"]
+    assert [i["job_obj"].company for i in main.load_pending()] == ["One"]
+    assert [i["job_obj"].company for i in main.load_queue()] == ["Two"]
+    assert "2 saved for the next run" in main.left_out_lines()
+
+
+def test_email_says_what_was_left_out_and_why(pipeline, sandbox):
+    pipeline.jobs = [board_job("In", "https://www.indeed.com/viewjob?jk=1"), *jobs("Low", "Junior X", "Ok")]
+    FakeTailor.scores = {"Low": 2}
+    pipeline.run(auto=True)
+    lines = main.left_out_lines()
+    assert "1 can only be sent inside Indeed, which doesn't allow bots" in lines
+    assert "1 entry-level or low-paid" in lines and "1 below your match score" in lines
+    row = main.record_run(args(auto=True), main.datetime.now(), "ok")
+    assert (row["Tailored"], row["Submitted"]) == (1, 1)
