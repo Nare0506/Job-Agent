@@ -296,7 +296,7 @@
   .pill.TAILORED_DRY_RUN, .pill.APPLY_YOURSELF { --c: var(--blue); }
   .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
   .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
-  .pill.SKIPPED_LOW_SCORE, .pill.JOB_CLOSED { --c: var(--slate); }
+  .pill.SKIPPED_LOW_SCORE, .pill.SKIPPED_SITE, .pill.JOB_CLOSED { --c: var(--slate); }
   .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
   .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
   .pill.applied { --c: var(--teal); }
@@ -500,7 +500,7 @@ function el(tag, attrs = {}, ...kids) {
 
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
 const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
-  APPLY_YOURSELF: "Ready for you to apply",
+  APPLY_YOURSELF: "Ready for you to apply", SKIPPED_SITE: "Left out: site doesn't allow bots",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by owner", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
   BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
   JOB_CLOSED: "Job closed" };

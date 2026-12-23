@@ -120,17 +120,17 @@ on Dice needs your Dice login saved in the browser profile (`python portals.py l
 
 ## LinkedIn, Indeed and Monster
 
-| Site | Finds jobs | Applies |
-|---|---|---|
-| LinkedIn, Indeed | yes, without your account | on the employer's own site, when the job links to one. When the application is on LinkedIn or Indeed itself, **you** send it |
-| Monster | no | same rule, if a link leads there |
-
 Indeed's terms prohibit automating Indeed Apply (https://www.indeed.com/legal), LinkedIn's prohibit bots, and Monster's
-prohibit robots and data mining (https://www.monster.com/inside/terms-of-use), so the agent never applies inside those sites. It makes the resume and cover letter, marks the job
-`APPLY_YOURSELF` ("Ready for you to apply" on the dashboard), and puts the link and PDFs in the run's email.
-After you send one, run `python main.py --applied "Company name"`. Two sites have their own tools that fill in
-applications from your account: Indeed's Apply For Me (a beta) and Monster's Expert Apply (paid, up to 50 a month). These jobs come last in a run, so they don't
-take AI requests from Dice and company-site applications, and they count toward the run's maximum.
+prohibit robots and data mining (https://www.monster.com/inside/terms-of-use), so the agent never applies inside them.
+
+- **Indeed** is searched without your account. When a job links to the employer's own site, the agent applies there.
+- **Monster** is not searched.
+- **Jobs that can only be sent inside one of these sites** follow `applier.site_only_jobs` in `config.json`:
+  - `"skip"` (default): left out before any AI request and logged as `SKIPPED_SITE`. LinkedIn isn't searched, because
+    the search gives no employer link for its jobs.
+  - `"hand_over"`: LinkedIn is searched too. The agent makes the resume and cover letter, marks the job `APPLY_YOURSELF`
+    and emails you the link and PDFs. After you send one, run `python main.py --applied "Company name"`. These jobs come
+    last in a run and count toward its maximum.
 
 ## Which AI
 
@@ -442,7 +442,7 @@ GitHub runs them on every push and pull request.
 
 ## Log statuses
 
-`SUBMITTED`, `APPLY_YOURSELF` (resume ready, you send it on the job site), `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
+`SUBMITTED`, `APPLY_YOURSELF` (resume ready, you send it on the job site), `SKIPPED_SITE`, `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
 was seen; check by hand), `ALREADY_APPLIED`, `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
 `SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
 happen; means the model broke the rule).

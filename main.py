@@ -71,6 +71,7 @@ RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Sk
               "Tailored", "Submitted", "Needs You", "Errors", "Submitted Jobs", "Result"]
 SUBMITTED_STATUSES = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
 APPLY_YOURSELF = "APPLY_YOURSELF"   # resume ready, but the job's site is one where you send the application (sites.py)
+SKIPPED_SITE = "SKIPPED_SITE"       # the same kind of job, left out
 NEEDS_YOU_STATUSES = {APPLY_YOURSELF, "BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
 
 logger = logging.getLogger("job_agent")
@@ -446,6 +447,19 @@ async def dice_pace(config: dict) -> None:
         await asyncio.sleep(wait)
 
 
+def skips_site(job: Job, config: dict) -> str:
+    """The site's name if this job can only be sent inside LinkedIn, Indeed or Monster and is left out, else "".
+    config.json "applier"."site_only_jobs": "skip" (default), or "hand_over" to get a resume and send it yourself."""
+    if config["applier"].get("site_only_jobs", "skip") == "hand_over":
+        return ""
+    return sites.apply_yourself(job.url, job.apply_url)
+
+
+def log_skipped_site(job: Job, score: int | str | None, board: str) -> None:
+    log_application(job, "" if score is None else score, SKIPPED_SITE,
+                    f"Can only be sent inside {board}, which doesn't allow bots. Not applied.")
+
+
 async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
                      args: argparse.Namespace, config: dict, profile: dict, needs_agent: bool = False) -> bool:
     """Ask (unless --yes), then open the browser and apply. Returns True if the job counts toward the run's maximum:
@@ -460,6 +474,10 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     except ValueError:
         rel = resume_pdf.name
     pdf_note = f"PDF: {rel} | Reason: {reasoning}"
+    if board := skips_site(job, config):
+        forget_pending(job)
+        log_skipped_site(job, score, board)
+        return False
     if board := sites.apply_yourself(job.url, job.apply_url):
         notes = f"Resume ready. Apply on {board} yourself: {job.apply_url or job.url}"
         print(f"   {notes}")
@@ -598,6 +616,9 @@ class Scorer:
 async def tailor_and_apply(job: Job, score: int, reasoning: str, tailor: Tailor, args: argparse.Namespace, config: dict,
                            profile: dict) -> bool:
     """Make the resume and cover letter, then (unless it's a dry run) apply. True if a browser session ran."""
+    if board := skips_site(job, config):   # no AI requests for a job that isn't sent
+        log_skipped_site(job, score, board)
+        return False
     ai_costs.current_job = f"{job.company} - {job.title}"
     resume_name, cover_name = resume_file_names(profile, config)
     target = int(config["tailoring"].get("target_resume_score", 8))
@@ -774,13 +795,28 @@ async def run(args: argparse.Namespace) -> int:
         queue = [] if args.dry_run else load_queue()
         waiting = {i["job_obj"].key for i in load_pending()} | {i["job_obj"].key for i in queue}
         names = {i["job_obj"].identity for i in queue if i["job_obj"].identity}
-        jobs = [j for j in fetch_jobs(config["search"], LOG_PATH, config.get("dice"))
+        search = config["search"]
+        if config["applier"].get("site_only_jobs", "skip") != "hand_over" and "linkedin" in search.get("sites", []):
+            # jobspy gives no employer link for LinkedIn jobs, so all of them would be left out.
+            search = {**search, "sites": [s for s in search["sites"] if s != "linkedin"]}
+            print("LinkedIn is not searched: its jobs can only be sent inside LinkedIn, which doesn't allow bots.")
+        jobs = [j for j in fetch_jobs(search, LOG_PATH, config.get("dice"))
                 if j.key not in waiting and j.identity not in names]
         # Good matches whose application broke off last time go first (stable sort: the rest keep their order).
         unfinished = scraper.load_unfinished(LOG_PATH, min_score)
         jobs.sort(key=lambda j: -unfinished.get(j.key, 0))
         RUN_COUNTS["_new"] = len(jobs)
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
+        left_out = [(i["job_obj"], i["score"]) for i in queue if skips_site(i["job_obj"], config)]
+        queue = [i for i in queue if not skips_site(i["job_obj"], config)]
+        if left_out:
+            save_queue(queue)
+        left_out += [(j, None) for j in jobs if skips_site(j, config)]
+        jobs = [j for j in jobs if not skips_site(j, config)]
+        for job, score in left_out:
+            log_skipped_site(job, score, skips_site(job, config))
+        if left_out:
+            print(f"Left out {len(left_out)} job(s) that can only be sent inside LinkedIn, Indeed or Monster.")
         if queue:
             print(f"{len(queue)} job(s) from earlier runs are still waiting in the queue.")
         if not jobs and not queue and not (args.auto and load_pending()):
@@ -960,6 +996,8 @@ def report(days: int = 7) -> None:
         print(f"\nNeed you today (python main.py --finish goes through them with you): {len(needs_today)}")
         for line in needs_today:
             print(f"   {line}")
+    if skipped := sum(1 for r in latest_rows() if r.get("Status") == SKIPPED_SITE and (r.get("Date") or "")[:10] == today):
+        print(f"\nLeft out today, because they can only be sent inside LinkedIn, Indeed or Monster: {skipped}")
     print(f"\nLast {days} days:")
     print("   Date         Submitted  Needs you")
     for n in range(days):

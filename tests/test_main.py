@@ -620,8 +620,43 @@ def board_job(company, url):
     return make_job(company=company, url=url, apply_url=url, site="")
 
 
+@pytest.fixture
+def hand_over(sandbox):
+    path = sandbox / "config.json"
+    config = json.loads(path.read_text())
+    config["applier"]["site_only_jobs"] = "hand_over"
+    path.write_text(json.dumps(config))
+
+
+@pytest.mark.parametrize("mode", [{"auto": True}, {"yes": False}, {"dry_run": True}])
+def test_jobs_that_can_only_be_sent_on_these_sites_are_left_out_without_ai(pipeline, sandbox, monkeypatch, capsys, mode):
+    searched = []
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: searched.extend(cfg["sites"]) or list(pipeline.jobs))
+    monkeypatch.setattr(FakeTailor, "score_job", lambda *a: pytest.fail("AI request"))
+    old = board_job("Queued", "https://www.linkedin.com/jobs/view/7")
+    if "dry_run" not in mode:
+        main.save_queue([{"job_obj": old, "score": 9, "reasoning": "", "added": "2999-01-01 00:00", "made_from": "x"}])
+    pipeline.jobs = [board_job("In", "https://www.indeed.com/viewjob?jk=1")]
+    assert pipeline.run(**mode) == 0
+    assert "linkedin" not in searched and pipeline.applied == [] and main.load_queue() == []
+    rows = log_rows(sandbox)
+    assert {r["Status"] for r in rows} == {"SKIPPED_SITE"} and len(rows) == (1 if "dry_run" in mode else 2)
+    main.report()
+    assert f"LinkedIn, Indeed or Monster: {len(rows)}" in capsys.readouterr().out
+
+
+def test_a_saved_job_on_these_sites_is_left_out_too(pipeline, sandbox, tmp_path):
+    pdf = tmp_path / "r.pdf"
+    pdf.write_bytes(b"x")
+    job = board_job("Li", "https://www.linkedin.com/jobs/view/1")
+    main.remember_pending(job, 8, "", pdf, pdf, "x")
+    ran = asyncio.run(main.apply_step(job, 8, "", pdf, pdf, "x", args(auto=True), main.load_json("config.json"), {}))
+    assert ran is False and main.load_pending() == [] and log_rows(sandbox)[0]["Status"] == "SKIPPED_SITE"
+
+
+
 @pytest.mark.parametrize("mode", [{"auto": True}, {"yes": False}])
-def test_jobs_on_these_sites_are_handed_to_you_with_a_resume(pipeline, sandbox, mode):
+def test_jobs_on_these_sites_are_handed_to_you_with_a_resume(pipeline, sandbox, hand_over, mode):
     pipeline.jobs = [board_job("Li", "https://www.linkedin.com/jobs/view/1"), board_job("In", "https://www.indeed.com/viewjob?jk=1")]
     assert pipeline.run(**mode) == 0
     assert pipeline.applied == []
@@ -632,7 +667,7 @@ def test_jobs_on_these_sites_are_handed_to_you_with_a_resume(pipeline, sandbox, 
     assert main.load_queue() == [] and main.load_unfinished_by_hand() == []
 
 
-def test_jobs_you_send_yourself_come_last_and_count_toward_the_maximum(pipeline, sandbox):
+def test_jobs_you_send_yourself_come_last_and_count_toward_the_maximum(pipeline, sandbox, hand_over):
     pipeline.jobs = [board_job("Li", "https://www.linkedin.com/jobs/view/1"), *jobs("Site"), dice_job("D"),
                      board_job("Li2", "https://www.linkedin.com/jobs/view/2")]
     FakeTailor.scores = {"Li": 10, "Site": 6, "D": 5, "Li2": 9}
@@ -641,7 +676,7 @@ def test_jobs_you_send_yourself_come_last_and_count_toward_the_maximum(pipeline,
     assert [i["job_obj"].company for i in main.load_queue()] == ["Li2"]
 
 
-def test_a_job_you_sent_yourself_can_be_noted(pipeline, sandbox):
+def test_a_job_you_sent_yourself_can_be_noted(pipeline, sandbox, hand_over):
     pipeline.jobs = [board_job("Acme One", "https://www.linkedin.com/jobs/view/1"), board_job("Acme Two", "https://www.linkedin.com/jobs/view/2")]
     pipeline.run(auto=True)
     assert main.mark_applied("acme") == 0 and main.mark_applied("acme two") == 1
