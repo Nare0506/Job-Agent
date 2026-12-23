@@ -599,9 +599,10 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
 class Scorer:
     """Scores jobs one by one, logs the poor matches, and stops the run when the AI itself is failing."""
 
-    def __init__(self, tailor: Tailor, min_score: int, dice_min_score: int | None = None):
+    def __init__(self, tailor: Tailor, min_score: int, dice_min_score: int | None = None, extra_min_score: int | None = None):
         self.tailor, self.min_score, self.failures = tailor, min_score, 0
         self.dice_min_score = min_score if dice_min_score is None else dice_min_score
+        self.extra_min_score = min_score if extra_min_score is None else extra_min_score
 
     def score(self, job: Job, label: str):
         """The FitScore of a job worth applying to, or None (then it is logged)."""
@@ -627,6 +628,9 @@ class Scorer:
         if fit.entry_level_or_low_paid:
             print(f"   Skipped: {scraper.JUNIOR_NOTE.lower()} job")
             log_application(job, fit.score, "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {fit.reasoning}")
+            return None
+        if job.extra and fit.score < self.extra_min_score:
+            log_application(job, fit.score, "SKIPPED_LOW_SCORE", f"{scraper.EXTRA_NOTE}: {fit.reasoning}")
             return None
         if fit.score < (self.dice_min_score if sites.site_key(job.url, job.site) == "dice" else self.min_score):
             log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
@@ -713,13 +717,13 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     fresh = [i["job_obj"] for i in load_pending() if on_dice(i["job_obj"])]
     names = {j.identity for j in [*(i["job_obj"] for i in queue), *fresh] if j.identity}
-    found = fetch_jobs({**config["search"], "sites": ["dice"]}, LOG_PATH, config.get("dice"))
+    found = fetch_jobs({**config["search"], "sites": ["dice"]}, LOG_PATH, {**config.get("dice", {}), "extra_search_terms": []})
     RUN_COUNTS["_new"] = len(found)
     fresh += [j for j in found if j.identity not in names]
     queue += [{"job_obj": j, "score": None, "reasoning": "", "added": now} for j in fresh if j.key not in known]
     save_queue(queue)
 
-    todo = [i for i in queue if on_dice(i["job_obj"])]
+    todo = [i for i in queue if on_dice(i["job_obj"]) and not i["job_obj"].extra]   # an extra job must be scored first
     most, applied, unconfirmed, not_opened, left = args.max_apps or 100, 0, 0, 0, 0
     print(f"{len(todo)} Dice job(s) to apply to.")
     for n, item in enumerate(todo, 1):
@@ -845,7 +849,8 @@ async def run(args: argparse.Namespace) -> int:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
-        scorer = Scorer(tailor, min_score, config.get("dice", {}).get("min_match_score"))
+        dice_rules = config.get("dice", {})
+        scorer = Scorer(tailor, min_score, dice_rules.get("min_match_score"), dice_rules.get("extra_min_match_score"))
         if args.auto and not args.dry_run:
             # Nobody is waiting: score everything first, then apply to the best matches first. A job that isn't
             # reached stays in the queue for the next run.
@@ -853,7 +858,10 @@ async def run(args: argparse.Namespace) -> int:
                       for j in jobs]
             save_queue(queue)
             limit: FatalAPIError | None = None
-            unscored = [i for i in queue if i["score"] is None]
+            # The extra searches come after everything else, and only some per run, so that they leave AI requests
+            # for the resumes. The rest stay in the queue.
+            unscored = [i for i in queue if i["score"] is None and not i["job_obj"].extra]
+            unscored += [i for i in queue if i["score"] is None and i["job_obj"].extra][:int(dice_rules.get("extra_max_per_run", 40))]
             for n, item in enumerate(unscored, 1):
                 try:
                     fit = scorer.score(item["job_obj"], f"[scoring {n}/{len(unscored)}]")

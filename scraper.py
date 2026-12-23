@@ -42,6 +42,7 @@ class Job:
     description: str
     site: str
     date_posted: str
+    extra: bool = False   # found only by "extra_search_terms" (dice.py): applied to only if it scores well
 
     @property
     def key(self) -> str:
@@ -90,6 +91,7 @@ def _row_to_job(row: pd.Series) -> Job | None:
         description="" if callable(row.get("description")) else _clean(row.get("description")),
         site=_clean(row.get("site")),
         date_posted=_clean(row.get("date_posted")),
+        extra=row.get("extra") is True,
     )
 
 
@@ -101,6 +103,7 @@ RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER", "NOT_SENT"}
 
 # How the log's note starts for a job left out whatever its score.
 JUNIOR_NOTE = "Entry-level or low-paid"
+EXTRA_NOTE = "Extra search, score too low"   # stays skipped, whatever score the other Dice jobs need
 LOW_PAY_YEAR, LOW_PAY_HOUR = 80_000, 40
 _JUNIOR_TITLE = re.compile(r"\b(?:junior|jr|entry[- ]level|intern|internship|trainee|new grad(?:uate)?)\b", re.I)
 _JUNIOR_TEXT = re.compile(r"\b(?:this is an? |an? )?entry[- ]level (?:position|role|job|opportunity)\b|\b0\s*(?:-|–|to)\s*[12]\+? years", re.I)
@@ -136,7 +139,7 @@ def load_processed(log_path: Path, dice_min_score: int | None = None) -> tuple[s
                 if url:
                     score = (row.get("Match Score") or "").strip()
                     if (dice_min_score is not None and (row.get("Status") or "").strip().upper() == "SKIPPED_LOW_SCORE"
-                            and "dice.com/" in url and not (row.get("Notes") or "").startswith(JUNIOR_NOTE)
+                            and "dice.com/" in url and not (row.get("Notes") or "").startswith((JUNIOR_NOTE, EXTRA_NOTE))
                             and score.isdigit() and int(score) >= dice_min_score):
                         latest.pop(url, None)
                         continue

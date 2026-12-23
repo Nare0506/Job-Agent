@@ -106,6 +106,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
 | `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
+| `extra_search_terms` | broader searches, run after the others. Their jobs need `extra_min_match_score` (default: `tailoring.min_match_score`) and Dice's own form, and at most `extra_max_per_run` (40) are scored per run, after all other jobs. `extra_exclude_title_words` leaves out titles for these searches only. Delete a term, or empty the list, to stop them |
 | `min_match_score` | the lowest match score that still gets an application on Dice; `0` = apply to every job that passes the title rules. Without it, `tailoring.min_match_score` counts. Entry-level jobs and jobs that pay at most $80,000 a year or $40 an hour are always left out |
 | `minutes_between_applications` | pause between two applications on Dice in unattended runs. If Dice says "Take a short break from applying", its other jobs wait for the next run |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |

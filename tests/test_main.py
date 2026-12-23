@@ -739,3 +739,23 @@ def test_agents_own_reports_do_not_stop_the_dice_jobs(pipeline, sandbox, monkeyp
 
 async def _nothing():
     pass
+
+
+def test_extra_dice_searches_need_a_good_score_and_are_scored_last(pipeline, sandbox, monkeypatch):
+    monkeypatch.setattr(main.asyncio, "sleep", lambda s: __import__("asyncio").wait_for(_nothing(), 1))
+    config = json.loads((sandbox / "config.json").read_text())
+    config["dice"] = {"min_match_score": 0, "extra_min_match_score": 5, "extra_max_per_run": 2}
+    (sandbox / "config.json").write_text(json.dumps(config))
+    pipeline.jobs = [dice_job("Bad", extra=True), dice_job("Good", extra=True), dice_job("Later", extra=True), dice_job("Usual")]
+    FakeTailor.scores = {"Bad": 3, "Good": 9, "Usual": 2}
+    pipeline.run(auto=True, max_apps=5)
+    assert [c for c, _ in pipeline.applied] == ["Good", "Usual"]   # best first, and the usual rule still sends a low score
+    assert [r["Company"] for r in log_rows(sandbox)][0] == "Bad"
+    assert [(i["job_obj"].company, i["job_obj"].extra) for i in main.load_queue()] == [("Later", True)]
+    assert "https://www.dice.com/job-detail/bad" in main.scraper.load_processed(main.LOG_PATH, 0)[0]   # not scored again
+
+
+def test_same_resume_run_leaves_extra_jobs_out(pipeline, sandbox, monkeypatch):
+    main.save_queue([{"job_obj": dice_job("Extra", extra=True), "score": None, "reasoning": "", "added": "2999-01-01 00:00"}])
+    assert pipeline.run(same_resume=True) == 0
+    assert pipeline.applied == [] and len(main.load_queue()) == 1
