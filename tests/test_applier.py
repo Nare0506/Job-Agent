@@ -302,6 +302,14 @@ def test_dice_form_that_stops_before_submit_goes_to_the_agent(run_apply, dice_sc
     assert run_apply(fake_agent(outcome("submitted"), approve=True))[0] == "SUBMITTED"
 
 
+def test_the_agents_word_alone_does_not_confirm_a_dice_application(run_apply, dice_script):
+    dice_script(None, ask=False)
+    status, notes = run_apply(fake_agent(outcome("submitted"), approve=True), auto=True)
+    assert status == "APPROVED_UNCONFIRMED" and notes.startswith(applier.AGENT_SAYS_SENT)
+    dice_script(("SUBMITTED", "Dice confirmed the application"))
+    assert run_apply(fake_agent(outcome("error")), auto=True)[0] == "SUBMITTED"
+
+
 def test_agent_waits_until_the_forms_browser_is_gone(run_apply, dice_script, monkeypatch):
     dice_script(None, ask=False)
     answers_ = iter([None, "still open"])

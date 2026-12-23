@@ -56,9 +56,9 @@ from tailor import (RESUME_FORMAT, Tailor, load_master_resume, master_applicatio
 from terminal import ask
 
 try:
-    from applier import RETRY_BROWSER, apply_to_job
+    from applier import AGENT_SAYS_SENT, RETRY_BROWSER, apply_to_job
 except ImportError:  # browser-use isn't installed (a tailor-only server install)
-    RETRY_BROWSER, apply_to_job = "RETRY_BROWSER", None
+    AGENT_SAYS_SENT, RETRY_BROWSER, apply_to_job = "The browser agent says", "RETRY_BROWSER", None
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output"
@@ -574,7 +574,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
     RUN_COUNTS["_not_opened"] = 0
-    if is_dice(job):
+    if is_dice(job) and not notes.startswith(AGENT_SAYS_SENT):   # that one says nothing about Dice's Submit
         RUN_COUNTS["_unconfirmed"] = RUN_COUNTS["_unconfirmed"] + 1 if status == "APPROVED_UNCONFIRMED" else 0
         if args.auto and RUN_COUNTS["_unconfirmed"] == MAX_UNCONFIRMED:
             print(f"   Dice did not confirm {MAX_UNCONFIRMED} applications in a row. Its other jobs wait for the next run.")
@@ -1030,8 +1030,9 @@ def sync_dice_after_run(started: datetime) -> list[str]:
             lines.append(f"{unseen} from this run not seen on Dice's list yet. This alone doesn't mean they failed.")
         if confirmed:
             lines.append(f"{len(confirmed)} unconfirmed application(s) went through: Dice lists them.")
-        if left := len(waiting) - len(confirmed):
-            lines.append(f"{left} unconfirmed application(s) were not on the part of the list that was read. Look for them in My Jobs on Dice.")
+        recent = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d %H:%M")   # Dice takes closed jobs off the list
+        if left := sum(url not in confirmed and (r.get("Date") or "") >= recent for url, r in waiting.items()):
+            lines.append(f"{left} unconfirmed application(s) from the last 2 days are not on Dice's list. Look for them in My Jobs on Dice.")
         return lines
     except (Exception, KeyboardInterrupt) as exc:
         logger.warning("Dice sync: %s", type(exc).__name__)

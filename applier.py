@@ -268,6 +268,17 @@ def _stopped_early(state: dict, notes: str) -> tuple[str, str]:
     return "ERROR", notes
 
 
+AGENT_SAYS_SENT = "The browser agent says it was sent. Dice's list has not confirmed it."
+
+
+def _dice_must_confirm(job: Job, status: str, notes: str) -> tuple[str, str]:
+    """The browser agent is an AI, and its word alone doesn't prove that Dice got an application. The sync after the
+    run makes it SUBMITTED if Dice lists it."""
+    if status == "SUBMITTED" and dice_form.form_url(job):
+        return "APPROVED_UNCONFIRMED", f"{AGENT_SAYS_SENT} {notes}"
+    return status, notes
+
+
 async def apply_to_job(job: Job, *args, **kwargs) -> tuple[str, str]:
     """Apply to one job, see _apply. A job whose Submit was already approved in a run that was cut off is not sent again."""
     if when := _started().get(job.key):
@@ -415,7 +426,7 @@ async def _apply(
         return "DICE_BREAK", outcome.notes
     if auto and status == "SUBMITTED" and not state["approval_requested"]:
         # Unattended runs approve every application, so forgetting to ask changes nothing.
-        return "SUBMITTED", outcome.notes
+        return _dice_must_confirm(job, "SUBMITTED", outcome.notes)
     if auto and status == "NOT_SUBMITTED" and not state["approval_requested"]:
         # Nobody declined it: the agent gave up or ran out of steps or time before Submit.
         return "ERROR", f"Stopped before Submit: {outcome.notes}"
@@ -429,4 +440,4 @@ async def _apply(
         # Approved but no confirmation seen: flag it so you can check manually.
         status = "APPROVED_UNCONFIRMED"
 
-    return status, outcome.notes
+    return _dice_must_confirm(job, status, outcome.notes) if auto else (status, outcome.notes)

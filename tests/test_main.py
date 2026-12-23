@@ -724,3 +724,18 @@ def test_dice_jobs_wait_when_dice_signed_the_agent_out(pipeline, sandbox, waits)
     assert [i["job_obj"].company for i in main.load_pending()] == ["A"] and len(main.load_queue()) == 2
     assert main.left_out_lines()[0].startswith("DICE SIGNED YOU OUT")
     assert {r["Company"] for r in log_rows(sandbox)} == {"Site"}
+
+
+def test_agents_own_reports_do_not_stop_the_dice_jobs(pipeline, sandbox, monkeypatch):
+    async def fake_apply(job, *a, **kw):
+        return "APPROVED_UNCONFIRMED", f"{main.AGENT_SAYS_SENT} ok"
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    monkeypatch.setattr(main.asyncio, "sleep", lambda s: __import__("asyncio").wait_for(_nothing(), 1))
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"]
+    pipeline.run(auto=True, max_apps=5)
+    assert len(log_rows(sandbox)) == 5 and not main.dice_waits()
+
+
+async def _nothing():
+    pass
