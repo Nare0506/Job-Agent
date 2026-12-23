@@ -129,6 +129,18 @@
           box-shadow: var(--shadow); }
   section.card::before { content: ""; position: absolute; inset: -1px -1px auto -1px; height: 4px; border-radius: 16px 16px 0 0;
                          background: linear-gradient(90deg, var(--c), color-mix(in srgb, var(--c) 35%, #ec4899)); }
+  #recruiters { --c: var(--pink); }
+  #recruiters textarea { width: 100%; font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+                         color: var(--text); resize: vertical; }
+  #recruiters textarea:focus { outline: 2px solid color-mix(in srgb, var(--c) 60%, transparent); outline-offset: 1px; }
+  #recruiters details { margin-top: 14px; } #recruiters summary { cursor: pointer; font-weight: 650; }
+  .rc-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
+  .rc-details label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  .rc-drafts { display: grid; gap: 14px; margin: 16px 0; }
+  .rc-draft { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card2); }
+  .rc-draft h4 { margin: 0; font-size: 15px; } .rc-draft h4 + p { margin: 0; color: var(--muted); font-size: 13px; }
+  .rc-draft ul { margin: 0; padding: 10px 12px 10px 28px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--amber) 14%, transparent); }
+  .rc-draft input { width: 100%; }
   #run { --c: var(--violet); } #sites-card { --c: var(--cyan); } #daily { --c: var(--green); } #jobs { --c: var(--orange); }
   .card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
   .card-head .ico { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 18px;
@@ -356,12 +368,13 @@
     <a href="#overview" style="--c:#818cf8"><span class="ico">📊</span>Overview</a>
     <a href="#insights" style="--c:#f472b6"><span class="ico">📈</span>Insights</a>
     <a href="#run" style="--c:#a78bfa"><span class="ico">🚀</span>Run the agent</a>
+    <a href="#recruiters" style="--c:#f472b6"><span class="ico">📨</span>Email recruiters<span class="n" id="navRecruiters"></span></a>
     <a href="#sites-card" style="--c:#22d3ee"><span class="ico">🌐</span>Job sites<span class="n" id="navSites"></span></a>
     <a href="#daily" style="--c:#34d399"><span class="ico">🗓️</span>Daily runs<span class="n" id="navRuns"></span></a>
     <a href="#jobs" style="--c:#fb923c"><span class="ico">💼</span>Jobs<span class="n" id="navJobs"></span></a>
   </nav>
   <div class="tools">
-    <div class="safety"><b>🔒 You stay in control</b>Nothing is submitted until you approve it, unless you start a fully automatic run.</div>
+    <div class="safety"><b>🔒 You stay in control</b>Nothing is sent until you approve it, unless you start a fully automatic run or switch on automatic emails.</div>
     <button id="openOutput">📁 Open output folder</button>
     <button id="refresh">🔄 Refresh data</button>
   </div>
@@ -454,6 +467,34 @@
       <input id="inputText" placeholder="Type an answer for the agent and press Enter" style="flex:1" autocomplete="off" disabled>
       <button id="send" disabled>Send</button>
     </form>
+  </section>
+
+  <section class="card" id="recruiters">
+    <div class="card-head">
+      <div class="ico">📨</div>
+      <div class="grow"><h3>Email recruiters</h3>
+        <p>Paste one or more job postings that ask for a resume by email. The agent scores each one, makes a tailored resume and writes the email. It only writes to addresses in the postings you paste.</p></div>
+      <label class="chip" title="Sends drafts without a warning by itself. Drafts with a warning always wait for you."><input type="checkbox" id="rcAuto"> Send automatically</label>
+    </div>
+    <textarea id="rcText" rows="5" placeholder="Paste the postings here, as they are in the chat" aria-label="Job postings"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="rcPaste">Read postings</button>
+      <button id="rcRetry" hidden>Try again now</button>
+      <span class="field" id="rcState"></span>
+    </div>
+    <details><summary>Your details</summary>
+      <p class="muted" style="margin:6px 0 0">Added to an email only when the posting asks for them, exactly as you type them. Leave a field empty and those drafts wait for you.</p>
+      <div class="rc-details" id="rcDetails"></div>
+      <button id="rcSaveDetails">Save details</button>
+    </details>
+    <div class="rc-drafts" id="rcDrafts"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Date</th><th>Role</th><th>Recruiter</th><th>Score</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+        <tbody id="rcRows"></tbody>
+      </table>
+      <p class="empty" id="rcEmpty">No postings yet. Paste one above.</p>
+    </div>
   </section>
 
   <section class="card" id="sites-card">
@@ -817,7 +858,7 @@ document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
   renderJobs();
 });
 ["search", "statusFilter", "minScore", "pdfOnly"].forEach(id => $(id).addEventListener("input", renderJobs));
-$("refresh").onclick = () => { loadJobs(); loadPortalApps(); };
+$("refresh").onclick = () => { loadJobs(); loadPortalApps(); loadRecruiters(); };
 $("openOutput").onclick = () => post("/api/open-output");
 
 // ---------------- Runs ----------------
@@ -879,6 +920,74 @@ function showPrompt(kind, output) {
   }
 }
 
+// ---------------- Email recruiters ----------------
+const RC_STATUS = { NEW: ["Waiting to be read", "slate"], READ: ["Being prepared", "blue"], READY: ["Draft ready", "blue"], SENDING: ["Sending, or broke off", "amber"], SENT: ["Sent", "green"],
+  UNCONFIRMED: ["Maybe sent, check", "amber"], LOW_FIT: ["Low fit", "slate"], NO_EMAIL: ["No address", "slate"], DUPLICATE: ["Duplicate", "slate"],
+  DISMISSED: ["Put aside", "slate"], ERROR: ["Failed", "red"] };
+let rcTimer = null, rcShown = "";
+const rcDo = async (action, body) => { const r = await post("/api/recruiters/" + action, body); await loadRecruiters(); return r; };
+function rcButton(text, cls, onclick) { const b = el("button", { type: "button", class: cls, text }); b.onclick = onclick; return b; }
+function rcDraft(i, sender) {
+  const subject = el("input", { "aria-label": "Subject" }), body = el("textarea", { rows: "18", "aria-label": "Email" });
+  subject.value = i.subject; body.value = i.body;
+  const send = rcButton("Send", "primary", async () => {
+    if (!confirm(`Send this email with your resume to ${i.email}?`)) return;
+    send.disabled = true; await rcDo("send", { id: i.id, subject: subject.value, body: body.value }); send.disabled = false;
+  });
+  send.disabled = !sender;
+  return el("div", { class: "rc-draft", "data-id": i.id },
+    el("h4", { text: i.title }), el("p", { text: [i.company, i.location, `To: ${i.email}`, `Fit ${i.score ?? "-"}/10`].filter(Boolean).join(" · ") }),
+    i.checks.length ? el("ul", {}, ...i.checks.map(c => el("li", { text: c }))) : null,
+    i.note ? el("p", { text: i.note }) : null, subject, body,
+    el("div", { class: "row" }, send,
+      i.resume_pdf ? el("a", { class: "btn", href: "/pdf/" + pdfPath(i.resume_pdf), target: "_blank", text: "📄 Resume" }) : null,
+      rcButton("Put aside", "", () => rcDo("dismiss", { id: i.id }))));
+}
+async function loadRecruiters() {
+  clearTimeout(rcTimer);
+  try {
+    const r = await fetch("/api/recruiters"), d = await r.json();
+    if (!r.ok) { $("rcState").textContent = d.error; return; }
+    const open = d.items.filter(i => ["NEW", "READ"].includes(i.status)), ready = d.items.filter(i => i.status === "READY");
+    $("rcAuto").checked = d.auto;
+    $("navRecruiters").textContent = ready.length || "";
+    $("rcState").textContent = [d.busy ? "Working on it, this can take a few minutes" : open.length ? `${open.length} waiting; tried again automatically` : "",
+      d.sender ? `Sends from ${d.sender}` : "No mailbox is set up in .env, so nothing can be sent", `${d.sent_last_day} of ${d.daily_cap} emails in 24 hours`].filter(Boolean).join(" · ");
+    $("rcRetry").hidden = d.busy || !open.length;
+    if (!$("rcDetails").children.length) $("rcDetails").replaceChildren(...Object.entries(d.detail_names).map(([k, n]) => {
+      const input = el("input", { "data-detail": k }); input.value = d.details[k] || ""; return el("label", {}, n, input); }));
+    // Redraw drafts one by one, so that a draft you are editing keeps your text.
+    const old = Object.fromEntries([...$("rcDrafts").children].map(e => [e.dataset.id, e]));
+    $("rcDrafts").replaceChildren(...ready.map(i => {
+      const now = JSON.stringify([i, d.sender]), had = old[i.id];
+      if (had && had._item === now) return had;
+      const card = rcDraft(i, d.sender); card._item = now; return card;
+    }));
+    const rest = d.items.filter(i => i.status !== "READY").reverse(), key = JSON.stringify(rest);
+    if (key !== rcShown) {
+      rcShown = key;
+      $("rcRows").replaceChildren(...rest.map(i => {
+        const [label, color] = RC_STATUS[i.status] || [i.status, "slate"];
+        return el("tr", {}, el("td", { class: "muted nowrap", text: i.sent || i.added }), el("td", { text: i.title || i.text.slice(0, 80) }), el("td", { text: i.email || "-" }),
+          el("td", { text: i.score ? `${i.score}/10` : "-" }),
+          el("td", {}, el("span", { class: "pill", style: `--c:var(--${color})`, text: label + (i.sent_by === "auto" ? " (auto)" : "") })),
+          el("td", { class: "reason", text: i.note || "" }),
+          el("td", {}, ["LOW_FIT", "ERROR"].includes(i.status) ? rcButton("Prepare anyway", "", () => rcDo("prepare", { id: i.id })) : null));
+      }));
+    }
+    $("rcEmpty").style.display = rest.length || ready.length ? "none" : "";
+    if (d.busy) rcTimer = setTimeout(loadRecruiters, 3000);
+  } catch (e) { rcTimer = setTimeout(loadRecruiters, 5000); }
+}
+$("rcPaste").onclick = async () => { if ((await rcDo("paste", { text: $("rcText").value })).ok) $("rcText").value = ""; };
+$("rcRetry").onclick = () => rcDo("retry");
+$("rcSaveDetails").onclick = () => rcDo("details", Object.fromEntries([...document.querySelectorAll("[data-detail]")].map(i => [i.dataset.detail, i.value])));
+$("rcAuto").onchange = () => {
+  const on = $("rcAuto").checked;
+  if (on && !confirm("Send emails without asking you? Drafts without a warning go out by themselves, including any that are waiting now. Drafts with a warning still wait for you.")) { $("rcAuto").checked = false; return; }
+  rcDo("auto", { on });
+};
+
 let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
@@ -932,7 +1041,7 @@ function setTheme(t) {
 document.querySelectorAll("#themeSwitch button").forEach(b => b.onclick = () => setTheme(b.dataset.theme));
 setTheme(document.documentElement.dataset.theme || (() => { try { return localStorage.getItem("jobhunter-theme"); } catch (e) {} })() || "system");
 
-loadJobs(); loadPortalApps(); poll();
+loadJobs(); loadPortalApps(); loadRecruiters(); poll();
 </script>
 </body>
 </html>
