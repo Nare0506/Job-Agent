@@ -576,3 +576,40 @@ def test_unconfirmed_job_that_did_not_go_through_is_queued_again(sandbox, monkey
     main.log_application(dice_job("Acme"), 7, "SUBMITTED", "x")
     assert main.mark_not_sent("acme") == 0 and main.mark_not_sent("quantum") == 1 and main.mark_not_sent("quantum") == 0
     assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("Quantum", None)]
+
+
+def test_browser_agent_comes_after_all_jobs_the_form_script_can_do(pipeline, sandbox, monkeypatch):
+    calls = []
+
+    async def fake_apply(job, *a, form_only=False, use_dice_form=True, **kw):
+        calls.append((job.company, "script" if form_only else "agent"))
+        if form_only and job.company == "Odd":
+            return "FORM_NOT_KNOWN", "x"
+        assert form_only or not (use_dice_form and main.is_dice(job))
+        return "SUBMITTED", "ok"
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    pipeline.jobs = jobs("Indeed Co") + [dice_job("Odd"), dice_job("A")]
+    FakeTailor.scores = {"Odd": 9, "A": 5, "Indeed Co": 10}
+    pipeline.run(auto=True)
+    assert calls == [("Odd", "script"), ("A", "script"), ("Odd", "agent"), ("Indeed Co", "agent")]
+    assert main.load_pending() == [] and len(log_rows(sandbox)) == 3
+
+
+def test_saved_jobs_that_need_the_agent_do_not_go_first_in_the_next_run(pipeline, sandbox, monkeypatch):
+    order = []
+
+    async def fake_apply(job, *a, form_only=False, **kw):
+        order.append((job.company, form_only))
+        return ("FORM_NOT_KNOWN", "x") if form_only and job.company == "Odd" else ("ERROR", "429 RESOURCE_EXHAUSTED") \
+            if job.company == "Odd" else ("SUBMITTED", "ok")
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    pipeline.jobs = [dice_job("Odd")]
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    pipeline.jobs = [dice_job("New")]
+    order.clear()
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    assert order == [("Odd", True), ("New", True), ("Odd", False)]   # the script's try costs no AI requests

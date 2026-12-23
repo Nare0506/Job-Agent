@@ -51,8 +51,8 @@ from browser_profile import free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
-from tailor import (Tailor, load_master_resume, master_application, render_cover_letter_pdf, render_resume_pdf, resume_file_names,
-                    safe_filename)
+from tailor import (RESUME_FORMAT, Tailor, load_master_resume, master_application, render_cover_letter_pdf,
+                    render_resume_pdf, resume_file_names, safe_filename)
 from terminal import ask
 
 try:
@@ -155,12 +155,13 @@ def save_pending(items: list[dict]) -> None:
 
 
 def remember_pending(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
-                     made_from: str = "") -> None:
+                     made_from: str = "", needs_agent: bool = False) -> None:
     items = [i for i in load_pending() if i["job_obj"].key != job.key]
     items.append({
         "job": asdict(job), "score": score, "reasoning": reasoning,
         "resume_pdf": str(resume_pdf), "cover_pdf": str(cover_pdf), "cover_letter": cover_text,
         "added": datetime.now().strftime("%Y-%m-%d %H:%M"), "made_from": made_from,
+        **({"needs_agent": True} if needs_agent else {}),
     })
     save_pending(items)
 
@@ -429,8 +430,11 @@ async def dice_pace(config: dict) -> None:
 
 
 async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
-                     args: argparse.Namespace, config: dict, profile: dict) -> bool:
-    """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran."""
+                     args: argparse.Namespace, config: dict, profile: dict, needs_agent: bool = False) -> bool:
+    """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran.
+
+    Unattended, a Dice job first gets the form script only. If that can't do it, the job is saved and comes back
+    with needs_agent=True after all other Dice jobs, because the browser agent can use up the day's AI requests."""
     info = sites.describe(job.url, job.apply_url, job.site)
     print(f"   Site: {info['hint']}")
     try:
@@ -456,7 +460,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         job, profile, resume_pdf, cover_pdf, cover_text,
         model=model, max_steps=config["applier"].get("max_steps", 90),
         monthly_budget=float(ai_config(config)["monthly_budget_usd"]),
-        use_dice_form=bool(config["applier"].get("use_dice_form", True)),
+        use_dice_form=bool(config["applier"].get("use_dice_form", True)) and not needs_agent,
+        form_only=args.auto and is_dice(job) and not needs_agent and bool(config["applier"].get("use_dice_form", True)),
         max_minutes=float(config["applier"].get("max_minutes", 50)),
         master_resume=config["_master_resume"],
         answer_model=config["applier"].get("answer_model") or "claude-opus-5-5",
@@ -469,6 +474,10 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     print(f"   Result: {status} - {notes}")
     if is_dice(job) and status in SUBMITTED_STATUSES:
         LAST_DICE.append(time.time())
+    if status == "FORM_NOT_KNOWN":
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"], needs_agent=True)
+        print("   The browser agent tries this one after the other Dice jobs.")
+        return False
     if status == "DICE_BREAK":
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
         RUN_COUNTS["_dice_break"] = 1
@@ -599,6 +608,25 @@ MAX_NOT_OPENED = 3    # in a row: then the browser won't open for the other jobs
 MAX_UNCONFIRMED = 3   # in a row: then something is wrong with Submit, and the other jobs are better kept
 
 
+async def retry_pending(items: list[dict], room: int, args: argparse.Namespace, config: dict, profile: dict) -> int:
+    """Apply to saved jobs whose PDFs are already made. Returns how many browser sessions ran."""
+    applied = 0
+    if items:
+        print(f"\nRetrying {len(items)} job(s) that could not be finished before.")
+    for item in items:
+        if applied >= room:
+            break
+        job = item["job_obj"]
+        if is_dice(job) and dice_waits():
+            continue
+        print(f"\n[retry] {job.title} @ {job.company} ({job.location})")
+        print(f"   Match score: {item['score']}/10 (from {item['added']})")
+        print(f"   Resume:       {item['resume_pdf']}\n   Cover letter: {item['cover_pdf']}")
+        applied += await apply_step(job, item["score"], item["reasoning"], Path(item["resume_pdf"]), Path(item["cover_pdf"]),
+                                    item["cover_letter"], args, config, profile, bool(item.get("needs_agent")))
+    return applied
+
+
 async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict) -> int:
     """
     One unattended run for Dice only that sends the master resume as it is to every matching job. Only the script
@@ -675,7 +703,7 @@ async def run(args: argparse.Namespace) -> int:
     profile = load_json("candidate_profile.json")
     config["_master_resume"] = load_master_resume(BASE_DIR)
     config["_resume_print"] = fingerprint(config["_master_resume"])
-    config["_full_print"] = fingerprint(config["_master_resume"], profile)
+    config["_full_print"] = fingerprint(config["_master_resume"], profile, RESUME_FORMAT)
     ai = ai_config(config)
     config["_backend"] = make_backend(config)  # shared by tailoring and question answers (one rate limit)
     tailor = Tailor(config["_master_resume"], backend=config["_backend"], scoring_backend=make_scoring_backend(config))
@@ -708,22 +736,10 @@ async def run(args: argparse.Namespace) -> int:
             if changed := drop_old_resume_work(config["_resume_print"], config["_full_print"]):
                 print(f"Your resume or profile changed: {changed} waiting job(s) get a new score and new PDFs.")
 
-            # 0. Jobs from an earlier run whose browser never opened (PDFs already made)
-            pending = load_pending()
-            if pending:
-                print(f"\nRetrying {len(pending)} job(s) that an earlier run could not finish.")
-            for item in pending:
-                if applied >= max_apps:
-                    break
-                job = item["job_obj"]
-                if is_dice(job) and dice_waits():
-                    continue
-                print(f"\n[retry] {job.title} @ {job.company} ({job.location})")
-                print(f"   Match score: {item['score']}/10 (from {item['added']})")
-                print(f"   Resume:       {item['resume_pdf']}\n   Cover letter: {item['cover_pdf']}")
-                if await apply_step(job, item["score"], item["reasoning"], Path(item["resume_pdf"]),
-                                    Path(item["cover_pdf"]), item["cover_letter"], args, config, profile):
-                    applied += 1
+            # 0. Jobs from an earlier run whose browser never opened (PDFs already made). An unattended run leaves
+            # those that need the browser agent for later, see below.
+            quick = [i for i in load_pending() if not args.auto or (is_dice(i["job_obj"]) and not i.get("needs_agent"))]
+            applied += await retry_pending(quick, max_apps - applied, args, config, profile)
             if applied >= max_apps:
                 print(f"\nReached max applications for this run ({max_apps}).")
                 return 0
@@ -741,7 +757,7 @@ async def run(args: argparse.Namespace) -> int:
         RUN_COUNTS["_duplicates"] = scraper.LAST_STATS.get("duplicates", 0)
         if queue:
             print(f"{len(queue)} job(s) from earlier runs are still waiting in the queue.")
-        if not jobs and not queue:
+        if not jobs and not queue and not (args.auto and load_pending()):
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
@@ -772,7 +788,11 @@ async def run(args: argparse.Namespace) -> int:
             # Dice first: its form needs few AI requests, where one application elsewhere can need a hundred.
             print(f"\n{len(ready)} job(s) to apply to: Dice first, best match first.")
             hours = float(config.get("schedule", {}).get("max_run_hours", 5))
+            saved_done = False
             for n, item in enumerate(ready, 1):
+                if not saved_done and not is_dice(item["job_obj"]):
+                    saved_done = True
+                    applied += await retry_pending(load_pending(), max_apps - applied, args, config, profile)
                 if applied >= max_apps:
                     print(f"\nReached max applications for this run ({max_apps}).")
                     break
@@ -793,6 +813,8 @@ async def run(args: argparse.Namespace) -> int:
                     raise
                 queue.remove(item)
                 save_queue(queue)
+            if not saved_done and applied < max_apps and datetime.now() - run_started <= timedelta(hours=hours):
+                applied += await retry_pending(load_pending(), max_apps - applied, args, config, profile)
             left = sum(1 for i in queue if i["score"] is not None)
             if left:
                 print(f"\n{left} matching job(s) stay in the queue for the next run.")

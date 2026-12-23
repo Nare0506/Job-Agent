@@ -127,7 +127,7 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
        "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
        "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
        "gemini_browser_model": "gemini-3.6-flash",
-       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite"],
        "claude_model": "claude-opus-5-5", "seconds_between_calls": 6}
 ```
 
@@ -259,6 +259,13 @@ If you submit a waiting job by hand, tell the agent with `python main.py --appli
 **Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
 matches first, Dice before the other sites (its form needs few AI requests). Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
 AI limits) stay in `job_queue.json` for 7 days and are applied to by the next runs.
+
+**Resume length.** A tailored resume keeps every role, project and bullet of the master resume. The AI writes the
+summary, puts the bullets and skills the job asks for first, and rewords the key bullets. A reworded bullet that
+lost a fact, or has a number or tool it shouldn't, is replaced by the original.
+
+**AI requests.** An unattended run first sends every Dice job its form script can do. The browser agent, which can use
+up a day of free requests, comes last, and doesn't use `gemini-3.1-flash-lite`, so that scoring and resumes can.
 
 **Resume score.** Each tailored resume is scored against its job. Below `tailoring.target_resume_score` (8) it is
 revised up to `max_revisions` times, only with facts from the master resume. If the job asks for things you don't
