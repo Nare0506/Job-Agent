@@ -44,6 +44,7 @@ import anthropic
 from dotenv import load_dotenv
 
 import ai_costs
+import alerts
 import dice
 import recruiters
 import sites
@@ -66,7 +67,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOG_PATH = BASE_DIR / "applications_log.csv"
 PENDING_PATH = BASE_DIR / "pending_applications.json"
 QUEUE_PATH = BASE_DIR / "job_queue.json"
-LOG_FIELDS = ["Date", "Company", "Title", "URL", "Match Score", "Status", "Notes", "Site", "Apply URL"]
+LOG_FIELDS = sites.LOG_FIELDS
 RUNS_PATH = BASE_DIR / "runs_log.csv"
 RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Skipped", "Low Score",
               "Tailored", "Submitted", "Needs You", "Errors", "Submitted Jobs", "Result"]
@@ -1139,6 +1140,10 @@ def report(days: int = 7) -> None:
         print("\nRecruiters, last 24 hours:")
         for line in lines:
             print(f"   {line}")
+    if lines := alerts.report_lines():
+        print("\nJob alerts:")
+        for line in lines:
+            print(f"   {line}")
     print(f"\nLast {days} days:")
     print("   Date         Submitted  Needs you")
     for n in range(days):
@@ -1236,7 +1241,8 @@ def main() -> None:
         row = record_run(args, started, result)
         if args.email:
             from mailer import email_results
-            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked, recruiters.report_lines())
+            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked, recruiters.report_lines(),
+                          alerts.report_lines())
         if args.auto:
             notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))

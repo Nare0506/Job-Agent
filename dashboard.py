@@ -40,6 +40,7 @@ import threading
 import time
 from pathlib import Path
 
+import alerts
 import recruiters
 import sites
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
@@ -184,7 +185,8 @@ def load_portal_apps() -> list[dict]:
         if key(job["site"], job["company"], job["title"]) in known or (job["url"] and job["url"].lower() in known):
             continue
         apps.append({"id": len(apps), "portal": job["site"], "company": job["company"], "title": job["title"], "location": "",
-                     "date": job["date"][:10], "status": "Sent, not seen on Dice yet" if job["site"] == "dice" else "Sent by JobAstra", "url": job["url"], "synced": ""})
+                     "date": job["date"][:10],
+                     "status": "Applied by you" if job["notes"].startswith("You applied yourself") else "Sent, not seen on Dice yet" if job["site"] == "dice" else "Sent by JobAstra", "url": job["url"], "synced": ""})
     return apps
 
 
@@ -455,18 +457,23 @@ def api_run_stop():
 # --------------------------------------------------------------------------------------
 # Email recruiters (recruiters.py)
 # --------------------------------------------------------------------------------------
-recruiter_worker: subprocess.Popen | None = None
+workers: dict[str, subprocess.Popen] = {}
 
 
-def _start_recruiter_work() -> None:
+def _start_work(name: str, *flags: str) -> None:
     """Read, score and write in a process of its own: the AI can take minutes. It exits at once if one is already busy,
     and that one also picks up what was just pasted."""
-    global recruiter_worker
     logs = BASE_DIR / "logs"
     logs.mkdir(exist_ok=True)
-    with (logs / "recruiters.log").open("a", encoding="utf-8") as log:
-        recruiter_worker = subprocess.Popen([sys.executable, "-u", str(BASE_DIR / "recruiters.py"), "work"], cwd=BASE_DIR,
-                                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    with (logs / f"{name}.log").open("a", encoding="utf-8") as log:
+        proc = subprocess.Popen([sys.executable, "-u", str(BASE_DIR / f"{name}.py"), "work", *flags], cwd=BASE_DIR,
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    if not _busy(name):   # else this one exits at once, and the first is the one to watch
+        workers[name] = proc
+
+
+def _busy(name: str) -> bool:
+    return name in workers and workers[name].poll() is None
 
 
 @app.get("/api/recruiters")
@@ -480,7 +487,7 @@ def api_recruiters():
         item["resume_pdf"] = _existing_pdf(item.get("resume_pdf", ""))
     return jsonify({**data, "sender": account["user"] if account else "", "detail_names": recruiters.DETAILS,
                     "sent_last_day": recruiters.sent_last_day(data), "daily_cap": int(recruiters.settings()["daily_cap"]),
-                    "busy": bool(recruiter_worker and recruiter_worker.poll() is None)})
+                    "busy": _busy("recruiters")})
 
 
 @app.post("/api/recruiters/<action>")
@@ -507,7 +514,49 @@ def api_recruiters_action(action: str):
     except (OSError, ValueError) as exc:
         return jsonify({"error": str(exc)}), 409
     if action in {"paste", "prepare", "retry"} or (action == "auto" and body.get("on") is True):
-        _start_recruiter_work()
+        _start_work("recruiters")
+    return jsonify({"ok": True})
+
+
+# --------------------------------------------------------------------------------------
+# Today's job list, from job alert emails (alerts.py)
+# --------------------------------------------------------------------------------------
+@app.get("/api/alerts")
+def api_alerts():
+    try:
+        data = alerts.view()
+    except (OSError, ValueError):
+        return jsonify({"error": "alerts.json could not be read, so there is no job list."}), 500
+    for item in data["items"]:
+        for key in ("resume_pdf", "cover_pdf"):
+            item[key] = _existing_pdf(item.get(key) or "")
+    return jsonify({**data, "busy": _busy("alerts")})
+
+
+@app.post("/api/alerts/<action>")
+def api_alerts_action(action: str):
+    require_token()
+    body = request.get_json(silent=True) or {}
+    item_id = str(body.get("id") or "")
+    try:
+        if action == "on":
+            alerts.set_on(body.get("on") is True)
+        elif action == "resume":
+            alerts.want_resume(item_id, str(body.get("text") or ""))
+        elif action == "applied":
+            alerts.mark_applied(item_id)
+        elif action == "dismiss":
+            alerts.dismiss(item_id)
+        elif action == "undo":
+            alerts.undo(item_id)
+        elif action != "check":
+            abort(404)
+    except (OSError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 409
+    if action == "check" or (action == "on" and body.get("on") is True):
+        _start_work("alerts", "--now")
+    elif action == "resume":
+        _start_work("alerts")
     return jsonify({"ok": True})
 
 

@@ -141,6 +141,27 @@
   .rc-draft h4 { margin: 0; font-size: 15px; } .rc-draft h4 + p { margin: 0; color: var(--muted); font-size: 13px; }
   .rc-draft ul { margin: 0; padding: 10px 12px 10px 28px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--amber) 14%, transparent); }
   .rc-draft input { width: 100%; }
+  /* ---------- Today's job list ---------- */
+  #alerts { --c: var(--blue); } #alerts [hidden] { display: none; }
+  #alerts details { margin-top: 14px; } #alerts summary { cursor: pointer; font-weight: 650; }
+  #alerts textarea { width: 100%; font: inherit; padding: 10px 12px; margin: 8px 0; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+                     color: var(--text); resize: vertical; }
+  .al-off { display: grid; gap: 12px; justify-items: start; padding: 18px; border-radius: 12px; background: color-mix(in srgb, var(--c) 9%, var(--card)); }
+  .al-off p { margin: 0; max-width: 760px; }
+  .al-sites { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 14px 0; }
+  .al-sites .pill a { --c: inherit; color: inherit; text-decoration: underline; }
+  .al-error { margin: 12px 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--amber) 14%, transparent); }
+  .al-copy { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
+  .al-copy button { font-size: 12.5px; padding: 5px 10px; font-weight: 500; } .al-copy button b { font-weight: 650; }
+  .al-jobs { display: grid; gap: 12px; margin: 14px 0; }
+  .al-job { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 4px 14px; align-items: start; padding: 16px; border: 1px solid var(--line);
+            border-radius: 12px; background: var(--card2); }
+  .al-job .n { grid-row: span 2; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; font-weight: 800; color: var(--c);
+               background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  .al-job h4 { margin: 0; font-size: 15.5px; } .al-job p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .al-job .do { grid-column: 2 / -1; margin-top: 8px; } .al-job details { margin-top: 4px !important; font-size: 13px; }
+  .al-job button.done { background: var(--green); border-color: transparent; color: light-dark(#fff, #06281d); }
+  @media (max-width: 640px) { .al-job { grid-template-columns: minmax(0, 1fr); } .al-job .n { grid-row: auto; } .al-job .do { grid-column: auto; } }
   #run { --c: var(--violet); } #sites-card { --c: var(--cyan); } #daily { --c: var(--green); } #jobs { --c: var(--orange); }
   .card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
   .card-head .ico { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 18px;
@@ -367,6 +388,7 @@
     <div class="label">Workspace</div>
     <a href="#overview" style="--c:#818cf8"><span class="ico">📊</span>Overview</a>
     <a href="#insights" style="--c:#f472b6"><span class="ico">📈</span>Insights</a>
+    <a href="#alerts" style="--c:#60a5fa"><span class="ico">📋</span>Today's job list<span class="n" id="navAlerts"></span></a>
     <a href="#run" style="--c:#a78bfa"><span class="ico">🚀</span>Run the agent</a>
     <a href="#recruiters" style="--c:#f472b6"><span class="ico">📨</span>Email recruiters<span class="n" id="navRecruiters"></span></a>
     <a href="#sites-card" style="--c:#22d3ee"><span class="ico">🌐</span>Job sites<span class="n" id="navSites"></span></a>
@@ -430,6 +452,35 @@
 
   <div class="section-title op"><h3>Workspace</h3><span></span></div>
 
+  <section class="card" id="alerts">
+    <div class="card-head">
+      <div class="ico">📋</div>
+      <div class="grow"><h3>Today's job list</h3>
+        <p>The best jobs from your LinkedIn, Indeed, Monster and ZipRecruiter alert emails, each with a resume. You open the job, attach the resume and press Submit.</p></div>
+      <div class="row" id="alTools" hidden>
+        <button id="alCheck">Check now</button>
+        <button id="alOff">Turn off</button>
+      </div>
+    </div>
+    <div class="al-off" id="alIntro" hidden>
+      <p id="alPermission"></p>
+      <button class="primary" id="alOn">Turn on and read my job alerts</button>
+    </div>
+    <div class="al-sites" id="alSites"></div>
+    <div class="al-error" id="alError" hidden></div>
+    <span class="field" id="alState" role="status"></span>
+    <div class="al-copy" id="alCopy"></div>
+    <div class="al-jobs" id="alJobs"></div>
+    <details id="alMoreBox" hidden><summary id="alMoreTitle"></summary>
+      <div class="table-wrap" style="margin-top:10px"><table>
+        <thead><tr><th>Score</th><th>Job</th><th>Company</th><th>Site</th><th></th></tr></thead><tbody id="alMore"></tbody></table></div>
+    </details>
+    <details id="alPastBox" hidden><summary id="alPastTitle"></summary>
+      <div class="table-wrap" style="margin-top:10px"><table>
+        <thead><tr><th>Found</th><th>Score</th><th>Job</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody id="alPast"></tbody></table></div>
+    </details>
+  </section>
+
   <section class="card" id="run">
     <div class="card-head">
       <div class="ico">🚀</div>
@@ -473,7 +524,7 @@
     <div class="card-head">
       <div class="ico">📨</div>
       <div class="grow"><h3>Email recruiters</h3>
-        <p>Paste one or more job postings that ask for a resume by email. The agent scores each one, makes a tailored resume and writes the email. It only writes to addresses in the postings you paste.</p></div>
+        <p>Paste one or more job postings that ask for a resume by email. The agent scores each one, makes a tailored resume and writes the email. It only writes to addresses in the postings you paste or in your job alerts.</p></div>
       <label class="chip" title="Sends drafts without a warning by itself. Drafts with a warning always wait for you."><input type="checkbox" id="rcAuto"> Send automatically</label>
     </div>
     <textarea id="rcText" rows="5" placeholder="Paste the postings here, as they are in the chat" aria-label="Job postings"></textarea>
@@ -606,7 +657,7 @@ function el(tag, attrs = {}, ...kids) {
 const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
 
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
-const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
+const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent",
   APPLY_YOURSELF: "Ready for you to apply", SKIPPED_SITE: "Left out: site doesn't allow bots",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by you", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
   BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
@@ -858,7 +909,7 @@ document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
   renderJobs();
 });
 ["search", "statusFilter", "minScore", "pdfOnly"].forEach(id => $(id).addEventListener("input", renderJobs));
-$("refresh").onclick = () => { loadJobs(); loadPortalApps(); loadRecruiters(); };
+$("refresh").onclick = () => { loadJobs(); loadPortalApps(); loadRecruiters(); loadAlerts(); };
 $("openOutput").onclick = () => post("/api/open-output");
 
 // ---------------- Runs ----------------
@@ -988,6 +1039,85 @@ $("rcAuto").onchange = () => {
   rcDo("auto", { on });
 };
 
+// ---------------- Today's job list ----------------
+const AL_STATUS = { APPLIED: ["Applied", "green"], DISMISSED: ["Not for me", "slate"], LOW_FIT: ["Low fit", "slate"], EXPIRED: ["Too old", "slate"] };
+let alTimer = null, alSaid = "";
+const alDo = async (action, body, said = "") => { const r = await post("/api/alerts/" + action, body); if (r.ok) alSaid = said; await loadAlerts(); if (r.ok && ["applied", "undo"].includes(action)) loadJobs(); return r; };
+const jobLink = i => el("a", { href: i.url, target: "_blank", rel: "noopener noreferrer", text: i.title });
+const scoreText = i => i.score ? `${i.score}/10` : "-";
+async function openAndDownload(i) {
+  el("a", { href: i.url, target: "_blank", rel: "noopener noreferrer" }).click();
+  const name = i.resume_pdf.split("/").pop().replace(/\.pdf$/i, "");   // the title keeps several downloads apart
+  const file = URL.createObjectURL(await (await fetch("/pdf/" + pdfPath(i.resume_pdf))).blob());
+  el("a", { href: file, download: `${name}_${i.title.replace(/[^A-Za-z0-9]+/g, "_").slice(0, 40)}.pdf` }).click();
+  setTimeout(() => URL.revokeObjectURL(file), 10000);
+}
+function alJob(i, n) {
+  const text = el("textarea", { rows: "5", placeholder: "Paste the job description here", "aria-label": `Job description for ${i.title}` });
+  const make = rcButton("Make a closer resume", "", async () => { if (text.value.trim()) await alDo("resume", { id: i.id, text: text.value }, `Making a new resume for ${i.title}.`); });
+  const facts = [i.company, i.location, i.pay].filter(Boolean).join(" · ");
+  const files = [["📄 Resume", i.resume_pdf], ["✉️ Letter", i.cover_pdf]].filter(f => f[1]).map(([t, f]) => el("a", { class: "btn", href: "/pdf/" + pdfPath(f), target: "_blank", text: t }));
+  const apply = rcButton("Open job + download resume", "primary", () => openAndDownload(i));
+  apply.disabled = !i.resume_pdf;
+  return el("div", { class: "al-job", "data-id": i.id }, el("div", { class: "n", text: String(n) }),
+    el("div", {}, el("h4", {}, jobLink(i)), el("p", { text: facts })),
+    el("div", { class: "row" }, el("span", { class: "pill portal " + i.site, text: i.site_name }), el("b", { text: scoreText(i) })),
+    el("div", { class: "do" }, el("p", { text: [i.reasoning, i.exact_link ? "" : "The alert had no direct link, so this opens a search on the site."].filter(Boolean).join(" ") }),
+      i.note ? el("p", { text: i.note }) : null,
+      el("div", { class: "row", style: "margin-top:10px" }, apply,
+        rcButton("✓ Applied", "done", () => alDo("applied", { id: i.id }, `Marked as applied: ${i.title}. You can undo it under Earlier jobs.`)), ...files,
+        i.dice_url ? el("a", { class: "btn", href: i.dice_url, target: "_blank", rel: "noopener noreferrer", text: "Same job on Dice" }) : null,
+        rcButton("Not for me", "", () => alDo("dismiss", { id: i.id }))),
+      i.wanted ? el("p", { text: "A closer resume is being made." })
+        : i.short ? el("details", {}, el("summary", { text: "The alert had little text. Paste the job description for a closer resume (optional)" }), text, make) : null));
+}
+async function loadAlerts() {
+  clearTimeout(alTimer);
+  try {
+    const r = await fetch("/api/alerts"), d = await r.json();
+    if (!r.ok) { $("alState").textContent = d.error; return; }
+    const by = (...s) => d.items.filter(i => s.includes(i.status));
+    const ready = by("READY").sort((a, b) => (b.score || 0) - (a.score || 0)), more = by("SCORED").sort((a, b) => b.score - a.score);
+    const past = by("APPLIED", "DISMISSED", "LOW_FIT", "EXPIRED").reverse();
+    $("navAlerts").textContent = ready.length || "";
+    $("alIntro").hidden = d.on; $("alTools").hidden = !d.on; $("alOn").disabled = !d.mailbox;
+    $("alPermission").textContent = d.mailbox
+      ? `When you turn this on, the agent reads the job alert emails in ${d.mailbox} once a day at ${d.time} (${d.zone} time). It checks the sender and subject of mail from the four sites and opens only the job alerts. It changes nothing in your mailbox.`
+      : "No mailbox is set up in .env, so the agent can't read your job alerts yet.";
+    $("alSites").replaceChildren(...d.sites.map(s => el("span", { class: "pill portal " + s.key }, s.recent ? `${s.name}: last alert ${s.last}` : `${s.name}: no alerts yet, `,
+      s.recent ? null : el("a", { href: s.setup, target: "_blank", rel: "noopener noreferrer", text: "set one up" }))));
+    $("alError").hidden = !d.error; $("alError").textContent = d.error;
+    $("alCheck").disabled = d.busy;
+    $("alState").textContent = [d.busy ? "Working on it, this can take 5 to 10 minutes" : "", alSaid, d.on ? `Reads alerts in ${d.mailbox}` : "", d.checked ? `Last checked ${d.checked}` : ""].filter(Boolean).join(" · ");
+    if (!$("alCopy").children.length && d.answers.length) $("alCopy").replaceChildren(el("span", { class: "field", text: "Click to copy for a form:" }), ...d.answers.map(([k, v]) => {
+      const b = rcButton("", "", async () => { await navigator.clipboard.writeText(v); b.lastChild.textContent = " copied"; setTimeout(() => b.lastChild.textContent = " " + v, 1200); });
+      b.append(el("b", { text: k }), document.createTextNode(" " + v)); return b; }));
+    $("alCopy").hidden = !ready.length;
+    // Redraw jobs one by one, so that a description you are pasting stays.
+    const old = Object.fromEntries([...$("alJobs").children].map(e => [e.dataset.id, e]));
+    $("alJobs").replaceChildren(...(ready.length ? ready.map((i, n) => {
+      const now = JSON.stringify([i, n]), had = old[i.id];
+      if (had && had._item === now) return had;
+      const card = alJob(i, n + 1); card._item = now; return card;
+    }) : d.on ? [el("p", { class: "empty", text: d.busy ? "Reading your alerts." : "Nothing is waiting for you. The next list comes tomorrow morning." })] : []));
+    $("alMoreBox").hidden = !more.length; $("alMoreTitle").textContent = `${more.length} more matching job${more.length === 1 ? "" : "s"} without a resume`;
+    $("alMore").replaceChildren(...more.map(i => el("tr", {}, el("td", { text: scoreText(i) }), el("td", {}, jobLink(i)), el("td", { text: i.company }),
+      el("td", {}, el("span", { class: "pill portal " + i.site, text: i.site_name })), el("td", {}, el("div", { class: "row" },
+        i.wanted ? el("span", { class: "muted", text: "Resume is being made" }) : rcButton("Make resume", "", () => alDo("resume", { id: i.id }, `Making a resume for ${i.title}.`)),
+        rcButton("✓ Applied", "", () => alDo("applied", { id: i.id })), rcButton("Not for me", "", () => alDo("dismiss", { id: i.id })))))));
+    $("alPastBox").hidden = !past.length; $("alPastTitle").textContent = `Earlier jobs: ${by("APPLIED").length} applied, ${past.length - by("APPLIED").length} left out`;
+    $("alPast").replaceChildren(...past.map(i => { const [label, color] = AL_STATUS[i.status];
+      return el("tr", { title: i.note || i.reasoning || "" }, el("td", { class: "muted nowrap", text: i.applied || i.found }), el("td", { text: scoreText(i) }), el("td", {}, jobLink(i)), el("td", { text: i.company }),
+        el("td", {}, el("span", { class: "pill", style: `--c:var(--${color})`, text: label })),
+        el("td", {}, ["APPLIED", "DISMISSED"].includes(i.status) ? rcButton("Undo", "", () => alDo("undo", { id: i.id }))
+          : i.wanted ? el("span", { class: "muted", text: "Resume is being made" }) : rcButton("Make resume", "", () => alDo("resume", { id: i.id })))); }));
+    if (d.busy) alTimer = setTimeout(loadAlerts, 4000); else alSaid = "";
+  } catch (e) { alTimer = setTimeout(loadAlerts, 5000); }
+}
+$("alOn").onclick = () => alDo("on", { on: true });
+$("alOff").onclick = () => alDo("on", { on: false });
+$("alCheck").onclick = () => alDo("check");
+
 let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
@@ -1041,7 +1171,7 @@ function setTheme(t) {
 document.querySelectorAll("#themeSwitch button").forEach(b => b.onclick = () => setTheme(b.dataset.theme));
 setTheme(document.documentElement.dataset.theme || (() => { try { return localStorage.getItem("jobhunter-theme"); } catch (e) {} })() || "system");
 
-loadJobs(); loadPortalApps(); loadRecruiters(); poll();
+loadJobs(); loadPortalApps(); loadRecruiters(); loadAlerts(); poll();
 </script>
 </body>
 </html>

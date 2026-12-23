@@ -221,29 +221,39 @@ def run_once_at(when: str) -> int:
     return run_slot(f"one-time {when}", args=["--same-resume", "--label", f"one-time {when}"])
 
 
-def recruiter_work() -> int:
-    """Between runs: postings that waited for the AI's free limit, and drafts that go out automatically (recruiters.py)."""
-    import recruiters
+def _side_work(name: str, minutes: int) -> int:
+    """Run recruiters.py or alerts.py if it has something to do. A failure there never stops a scheduled run."""
     try:
-        if not recruiters.work_waiting():
+        if not __import__(name).work_waiting():
             return 0
-    except (OSError, ValueError) as exc:
-        print(f"recruiters.json could not be read: {exc}")
+    except Exception as exc:
+        print(f"{name}: {type(exc).__name__}: {exc}")
         return 0
     LOG_DIR.mkdir(exist_ok=True)
-    with (LOG_DIR / "recruiters.log").open("a", encoding="utf-8") as log:
+    with (LOG_DIR / f"{name}.log").open("a", encoding="utf-8") as log:
         try:
-            subprocess.run([sys.executable, "-u", str(BASE_DIR / "recruiters.py"), "work", "--scheduled"], cwd=BASE_DIR,
-                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=30 * 60)
+            subprocess.run([sys.executable, "-u", str(BASE_DIR / f"{name}.py"), "work", "--scheduled"], cwd=BASE_DIR,
+                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=minutes * 60)
         except subprocess.TimeoutExpired:
-            log.write("Stopped after 30 minutes.\n")
+            log.write(f"Stopped after {minutes} minutes.\n")
     return 0
+
+
+def recruiter_work() -> int:
+    """Between runs: postings that waited for the AI's free limit, and drafts that go out automatically (recruiters.py)."""
+    return _side_work("recruiters", 30)
+
+
+def alert_work() -> int:
+    """The daily job list (alerts.py). Also just before a run that is due: the next chance could be hours later."""
+    return _side_work("alerts", 20)
 
 
 def tick() -> int:
     cfg = schedule_config()
     now = datetime.now(ZoneInfo(cfg["timezone"]))
     slot = due_slot(now, cfg, _load_state())
+    alert_work()
     if slot is None:
         return recruiter_work()
     return run_slot(slot.strftime("%H:%M"), _key(slot))

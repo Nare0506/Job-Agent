@@ -26,6 +26,7 @@ import pandas as pd
 from jobspy import scrape_jobs
 
 import dice
+from sites import job_identity
 
 logger = logging.getLogger(__name__)
 
@@ -53,16 +54,6 @@ class Job:
     def identity(self) -> str:
         """Company + title, to spot the same job listed on two boards."""
         return job_identity(self.company, self.title)
-
-
-_COMPANY_SUFFIX = re.compile(r"\b(inc|llc|ltd|corp|corporation|co|company|plc|lp|the)\b")
-
-
-def job_identity(company: str, title: str) -> str:
-    c = re.sub(r"[^a-z0-9]+", " ", (company or "").lower())
-    c = re.sub(r"\s+", " ", _COMPANY_SUFFIX.sub(" ", c)).strip()
-    t = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+#]+", " ", (title or "").lower())).strip()
-    return f"{c}|{t}" if c and t else ""
 
 
 def _clean(value) -> str:

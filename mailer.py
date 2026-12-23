@@ -103,7 +103,7 @@ SUBMITTED = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
 
 def build_message(tailored: list[dict], row: dict, result: str, name: str, settings: dict,
                   left_out: list[str] | None = None, checked: list[str] | None = None,
-                  recruiters: list[str] | None = None) -> EmailMessage:
+                  recruiters: list[str] | None = None, alerts: list[str] | None = None) -> EmailMessage:
     tailored = sorted(tailored, key=lambda t: t.get("status") not in SUBMITTED)   # what was sent comes first
     n = len(tailored)
     submitted = sum(1 for t in tailored if t.get("status") in SUBMITTED)
@@ -136,6 +136,8 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
         lines += ["Check on Dice:", *(f"   {line}" for line in checked), ""]
     if recruiters:
         lines += ["Recruiters:", *(f"   {line}" for line in recruiters), ""]
+    if alerts:
+        lines += ["Job alerts:", *(f"   {line}" for line in alerts), ""]
     if left_out:
         lines += ["Not applied to:", *(f"   {line}" for line in left_out), ""]
     if n > MAX_ATTACHED_JOBS:
@@ -157,7 +159,7 @@ def build_message(tailored: list[dict], row: dict, result: str, name: str, setti
 
 def email_results(tailored: list[dict], row: dict, result: str, name: str = "",
                   left_out: list[str] | None = None, checked: list[str] | None = None,
-                  recruiters: list[str] | None = None) -> bool:
+                  recruiters: list[str] | None = None, alerts: list[str] | None = None) -> bool:
     """Send the run's tailored resumes. Returns True if an email was sent."""
     if not tailored and not left_out and result == "ok":
         return False
@@ -165,7 +167,7 @@ def email_results(tailored: list[dict], row: dict, result: str, name: str = "",
     if not settings:
         print("Not emailing the results: set EMAIL_IMAP_USER and EMAIL_IMAP_PASSWORD in .env (see mailer.py).")
         return False
-    msg = build_message(tailored, row, result, name, settings, left_out, checked, recruiters)
+    msg = build_message(tailored, row, result, name, settings, left_out, checked, recruiters, alerts)
     try:
         deliver(msg, settings)
     except Exception as exc:
