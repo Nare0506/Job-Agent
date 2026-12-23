@@ -293,7 +293,7 @@
           border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
   .pill.SUBMITTED { --c: var(--green); }
-  .pill.TAILORED_DRY_RUN { --c: var(--blue); }
+  .pill.TAILORED_DRY_RUN, .pill.APPLY_YOURSELF { --c: var(--blue); }
   .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
   .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
   .pill.SKIPPED_LOW_SCORE, .pill.JOB_CLOSED { --c: var(--slate); }
@@ -500,6 +500,7 @@ function el(tag, attrs = {}, ...kids) {
 
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
 const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
+  APPLY_YOURSELF: "Ready for you to apply",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by owner", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
   BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
   JOB_CLOSED: "Job closed" };
@@ -543,8 +544,8 @@ function showJobs() {
 }
 
 const SUBMITTED = j => j.status === "SUBMITTED";
-const ATTENTION = j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
-const TAILORED = j => j.has_resume || ["TAILORED_DRY_RUN", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
+const ATTENTION = j => /ERROR|YOURSELF|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
+const TAILORED = j => j.has_resume || ["TAILORED_DRY_RUN", "APPLY_YOURSELF", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
   "LOGIN_REQUIRED", "BLOCKED", "RETRY_BROWSER", "SUBMITTED_WITHOUT_APPROVAL"].includes(j.status);
 
 function renderStats() {

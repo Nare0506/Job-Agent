@@ -613,3 +613,37 @@ def test_saved_jobs_that_need_the_agent_do_not_go_first_in_the_next_run(pipeline
     with pytest.raises(main.FatalAPIError):
         pipeline.run(auto=True)
     assert order == [("Odd", True), ("New", True), ("Odd", False)]   # the script's try costs no AI requests
+
+
+# ---- LinkedIn, Indeed and Monster: the agent makes the resume, you send the application ----
+def board_job(company, url):
+    return make_job(company=company, url=url, apply_url=url, site="")
+
+
+@pytest.mark.parametrize("mode", [{"auto": True}, {"yes": False}])
+def test_jobs_on_these_sites_are_handed_to_you_with_a_resume(pipeline, sandbox, mode):
+    pipeline.jobs = [board_job("Li", "https://www.linkedin.com/jobs/view/1"), board_job("In", "https://www.indeed.com/viewjob?jk=1")]
+    assert pipeline.run(**mode) == 0
+    assert pipeline.applied == []
+    rows = log_rows(sandbox)
+    assert [r["Status"] for r in rows] == ["APPLY_YOURSELF"] * 2
+    assert rows[0]["Notes"].startswith("PDF: ") and "https://www.linkedin.com/jobs/view/1" in rows[0]["Notes"]
+    assert [t["status"] for t in main.RUN_TAILORED] == ["APPLY_YOURSELF"] * 2
+    assert main.load_queue() == [] and main.load_unfinished_by_hand() == []
+
+
+def test_jobs_you_send_yourself_come_last_and_count_toward_the_maximum(pipeline, sandbox):
+    pipeline.jobs = [board_job("Li", "https://www.linkedin.com/jobs/view/1"), *jobs("Site"), dice_job("D"),
+                     board_job("Li2", "https://www.linkedin.com/jobs/view/2")]
+    FakeTailor.scores = {"Li": 10, "Site": 6, "D": 5, "Li2": 9}
+    pipeline.run(auto=True, max_apps=3)
+    assert [r["Company"] for r in log_rows(sandbox)] == ["D", "Site", "Li"]
+    assert [i["job_obj"].company for i in main.load_queue()] == ["Li2"]
+
+
+def test_a_job_you_sent_yourself_can_be_noted(pipeline, sandbox):
+    pipeline.jobs = [board_job("Acme One", "https://www.linkedin.com/jobs/view/1"), board_job("Acme Two", "https://www.linkedin.com/jobs/view/2")]
+    pipeline.run(auto=True)
+    assert main.mark_applied("acme") == 0 and main.mark_applied("acme two") == 1
+    last = log_rows(sandbox)[-1]
+    assert (last["Company"], last["Status"]) == ("Acme Two", "SUBMITTED") and last["Notes"].startswith("PDF: ")

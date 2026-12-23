@@ -118,6 +118,20 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 `python dice.py` prints what these settings find right now, without scoring or applying. Applying
 on Dice needs your Dice login saved in the browser profile (`python portals.py login`).
 
+## LinkedIn, Indeed and Monster
+
+| Site | Finds jobs | Applies |
+|---|---|---|
+| LinkedIn, Indeed | yes, without your account | on the employer's own site, when the job links to one. When the application is on LinkedIn or Indeed itself, **you** send it |
+| Monster | no | same rule, if a link leads there |
+
+Indeed's terms prohibit automating Indeed Apply (https://www.indeed.com/legal), LinkedIn's prohibit bots, and Monster's
+prohibit robots and data mining (https://www.monster.com/inside/terms-of-use), so the agent never applies inside those sites. It makes the resume and cover letter, marks the job
+`APPLY_YOURSELF` ("Ready for you to apply" on the dashboard), and puts the link and PDFs in the run's email.
+After you send one, run `python main.py --applied "Company name"`. Two sites have their own tools that fill in
+applications from your account: Indeed's Apply For Me (a beta) and Monster's Expert Apply (paid, up to 50 a month). These jobs come last in a run, so they don't
+take AI requests from Dice and company-site applications, and they count toward the run's maximum.
+
 ## Which AI
 
 Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in `config.json`:
@@ -177,7 +191,7 @@ python main.py --report       # how many applications were submitted
 
 When the form is ready, the terminal shows `READY TO SUBMIT` and waits. Check the browser
 window, fix anything, solve any CAPTCHA, then type `y` to submit or anything else to abort.
-If the agent hits a login wall (e.g. LinkedIn Easy Apply) or a CAPTCHA, it shows
+If the agent hits a login wall or a CAPTCHA, it shows
 `THE BROWSER AGENT NEEDS YOU`: act in the browser window, then type `done`. Questions on the
 form are answered by the agent itself (see below).
 
@@ -385,14 +399,13 @@ one, override the steps in `config.json`, for example:
 Settings in `config.json` under `"portals"`: `enabled` (which sites), `model` (the Claude
 model that reads pages, default `claude-haiku-5-5`), `max_pages_per_site` and `headless`.
 
-**The applier uses the same profile,** so it's already logged in when it opens LinkedIn Easy
-Apply or Dice. Only one window can use the profile at a time. If the login window is still
+**The applier uses the same profile,** so it's already logged in when it opens Dice. Only one window can use the profile at a time. If the login window is still
 open when an application run starts, the run quits it for you (your logins are kept) before
 it scores anything. Don't sync during an application run.
 
 **Which site a job is from.** The Jobs table has a Site column: where the job was found
 (Indeed, LinkedIn, ...) and where the application opens. "applies on Indeed, login needed"
-means the agent applies inside Indeed, so you must be logged in to Indeed. "applies on
+means you send it yourself on Indeed. "applies on
 company.com" means it goes to the employer's own site and needs no job-site login (the
 employer's site may still ask you to make an account; the agent will ask you in that case).
 
@@ -429,7 +442,7 @@ GitHub runs them on every push and pull request.
 
 ## Log statuses
 
-`SUBMITTED`, `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
+`SUBMITTED`, `APPLY_YOURSELF` (resume ready, you send it on the job site), `NOT_SUBMITTED`, `JOB_CLOSED`, `APPROVED_UNCONFIRMED` (approved but no confirmation page
 was seen; check by hand), `ALREADY_APPLIED`, `LOGIN_REQUIRED`, `BLOCKED`, `SKIPPED_LOW_SCORE`,
 `SKIPPED_BY_USER`, `TAILORED_DRY_RUN`, `ERROR`, `SUBMITTED_WITHOUT_APPROVAL` (should never
 happen; means the model broke the rule).

@@ -56,6 +56,7 @@ def _attachment_name(company: str, kind: str, original: Path) -> str:
 
 STATUS_TEXT = {
     "TAILORED": "Resume ready: apply with the attached PDFs",
+    "APPLY_YOURSELF": "Resume ready: open the link and apply with the attached PDFs (the agent doesn't apply on this site)",
     "SUBMITTED": "Submitted",
     "APPROVED_UNCONFIRMED": "Submitted, but no confirmation page was seen: check it",
     "JOB_CLOSED": "The job no longer accepts applications",

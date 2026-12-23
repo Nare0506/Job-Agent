@@ -162,7 +162,7 @@ def fake_claude(monkeypatch):
 def make_job(**overrides) -> Job:
     data = dict(
         title="DevOps Engineer", company="Acme Corp", location="Austin, TX",
-        url="https://www.linkedin.com/jobs/view/123", apply_url="https://www.linkedin.com/jobs/view/123",
+        url="https://www.linkedin.com/jobs/view/123", apply_url="https://acme.com/jobs/123",
         description="We need Python, Docker, Terraform and AWS.", site="linkedin", date_posted="2026-12-19",
     )
     data.update(overrides)

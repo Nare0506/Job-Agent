@@ -53,7 +53,7 @@ def test_emails_tailored_resumes_with_pdfs(mailbox, tmp_path):
     assert msg["To"] == "jane@gmail.com" and msg["Subject"] == "JobAstra: 2 resumes for you to apply with"
     body = msg.get_body(("plain",)).get_content()
     assert "Hi Jane," in body and "DevOps Engineer at Acme Corp" in body and "8/10" in body
-    assert "https://www.linkedin.com/jobs/view/123" in body
+    assert "https://acme.com/jobs/123" in body
     names = [p.get_filename() for p in msg.iter_attachments()]
     assert names == ["Acme_Corp_Resume.pdf", "Acme_Corp_Cover_Letter.pdf", "Beta_Co_Resume.pdf", "Beta_Co_Cover_Letter.pdf"]
 

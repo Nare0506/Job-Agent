@@ -22,6 +22,11 @@ SITE_NAMES = {
     "google": "Google Jobs",
 }
 
+# Sites where you send the application yourself. Indeed's terms prohibit automating Indeed Apply and LinkedIn's
+# and Monster's prohibit bots, and each site can restrict your account for it.
+# The agent still finds these jobs and makes the resume.
+APPLY_YOURSELF_SITES = ("linkedin", "indeed", "monster")
+
 
 def _host(url: str) -> str:
     try:
@@ -46,6 +51,12 @@ def site_key(url: str = "", site: str = "") -> str:
 
 def site_name(key: str) -> str:
     return SITE_NAMES.get(key, key.title() if key else "Unknown site")
+
+
+def apply_yourself(url: str, apply_url: str = "") -> str:
+    """Name of the job site if the application opens on one where the agent must not apply, else ""."""
+    parts = _host(apply_url or url).split(".")
+    return next((site_name(key) for key in APPLY_YOURSELF_SITES if key in parts), "")
 
 
 def _login_state(key: str) -> str:
@@ -83,6 +94,8 @@ def describe(url: str, apply_url: str | None = "", site: str = "") -> dict:
             hint = f"Applies on {name}. You're logged in to {name} (seen at the last sync)."
         else:
             hint = f"Applies on {name}, so you need to be logged in to {name} (use \"Log in to job sites\")."
+        if key in APPLY_YOURSELF_SITES:
+            hint += f" You send this one yourself: the agent doesn't apply inside {name}."
     else:
         where = apply_host or "the company site"
         needs_login = False

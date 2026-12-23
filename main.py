@@ -70,7 +70,8 @@ RUNS_PATH = BASE_DIR / "runs_log.csv"
 RUN_FIELDS = ["Started", "Finished", "Label", "Mode", "New Jobs", "Duplicates Skipped", "Low Score",
               "Tailored", "Submitted", "Needs You", "Errors", "Submitted Jobs", "Result"]
 SUBMITTED_STATUSES = {"SUBMITTED", "APPROVED_UNCONFIRMED"}
-NEEDS_YOU_STATUSES = {"BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
+APPLY_YOURSELF = "APPLY_YOURSELF"   # resume ready, but the job's site is one where you send the application (sites.py)
+NEEDS_YOU_STATUSES = {APPLY_YOURSELF, "BLOCKED", "LOGIN_REQUIRED", "NOT_SUBMITTED", "SUBMITTED_WITHOUT_APPROVAL"}
 
 logger = logging.getLogger("job_agent")
 
@@ -212,6 +213,22 @@ def mark_applied(company: str) -> int:
             rows = [r for r in csv.DictReader(f) if company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
         if rows and rows[-1]["Status"] in SUBMITTED_STATUSES:
             print(f"Already noted: {rows[-1]['Title']} @ {rows[-1]['Company']} was submitted.")
+            return 1
+        ready = [r for r in latest_rows() if r.get("Status") == APPLY_YOURSELF
+                 and company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
+        if len(ready) > 1:
+            print(f"{len(ready)} jobs match \"{company}\". Type more of the name.")
+            for r in ready:
+                print(f"   {r['Company']} - {r['Title']}")
+            return 0
+        if ready:
+            r = ready[0]
+            pdf = (r.get("Notes") or "").split(" | ")[0]
+            log_application(Job(title=r["Title"], company=r["Company"], location="", url=r["URL"],
+                                apply_url=r.get("Apply URL") or r["URL"], description="", site=r.get("Site") or "", date_posted=""),
+                            r.get("Match Score") or "", "SUBMITTED",
+                            f"{pdf} | You submitted it by hand" if pdf.startswith("PDF: ") else "You submitted it by hand")
+            print(f"Noted as submitted by you: {r['Title']} @ {r['Company']}")
             return 1
     if len(found) != 1:
         print(f"{len(found)} waiting jobs match \"{company}\"." + (" Type more of the name." if found else ""))
@@ -431,7 +448,8 @@ async def dice_pace(config: dict) -> None:
 
 async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
                      args: argparse.Namespace, config: dict, profile: dict, needs_agent: bool = False) -> bool:
-    """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran.
+    """Ask (unless --yes), then open the browser and apply. Returns True if the job counts toward the run's maximum:
+    a browser session ran, or it was handed to you because its site is one where the agent doesn't apply.
 
     Unattended, a Dice job first gets the form script only. If that can't do it, the job is saved and comes back
     with needs_agent=True after all other Dice jobs, because the browser agent can use up the day's AI requests."""
@@ -442,6 +460,14 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     except ValueError:
         rel = resume_pdf.name
     pdf_note = f"PDF: {rel} | Reason: {reasoning}"
+    if board := sites.apply_yourself(job.url, job.apply_url):
+        notes = f"Resume ready. Apply on {board} yourself: {job.apply_url or job.url}"
+        print(f"   {notes}")
+        forget_pending(job)
+        log_application(job, score, APPLY_YOURSELF, f"{pdf_note} | {notes}")
+        RUN_TAILORED.append({"job": job, "score": score, "reasoning": reasoning, "resume_pdf": resume_pdf,
+                             "cover_pdf": cover_pdf, "status": APPLY_YOURSELF, "notes": notes})
+        return True
     if not (args.yes or args.auto):
         choice = ask("   Open browser and apply? Review the PDFs first. [y/N/q]: ").lower()
         if choice == "q":
@@ -784,9 +810,11 @@ async def run(args: argparse.Namespace) -> int:
                     item["made_from"] = config["_resume_print"]
                 save_queue(queue)
             ready = sorted((i for i in queue if i["score"] is not None),
-                           key=lambda i: (sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice", -i["score"]))
+                           key=lambda i: (sites.site_key(i["job_obj"].url, i["job_obj"].site) != "dice",
+                                          bool(sites.apply_yourself(i["job_obj"].url, i["job_obj"].apply_url)), -i["score"]))
             # Dice first: its form needs few AI requests, where one application elsewhere can need a hundred.
-            print(f"\n{len(ready)} job(s) to apply to: Dice first, best match first.")
+            # Jobs that you send yourself come last.
+            print(f"\n{len(ready)} job(s) to work on: Dice first, then company sites, then the ones you send yourself.")
             hours = float(config.get("schedule", {}).get("max_run_hours", 5))
             saved_done = False
             for n, item in enumerate(ready, 1):
