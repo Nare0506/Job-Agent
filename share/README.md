@@ -1,8 +1,9 @@
-# Share your results with a friend
+# Share your dashboard with a friend, view only
 
-A view-only web page with a password. Your friend sees each job's date, company, title, match
-score, job site and result. They can't start runs, and your resume, contact details, notes and
-job links are never sent to the page. The dashboard itself stays private.
+A copy of the dashboard behind a password: the totals, charts, job sites, daily runs and job list.
+It has no controls, and none of the agent's code runs behind it, so nothing can be started or
+submitted from it. Your resume, cover letters, contact details, saved answers, match reasons, notes
+and run output are never sent to it. The real dashboard stays private.
 
 1. **Open the door.** In [Google Cloud](https://console.cloud.google.com/compute/instances), click
    your server, **Edit**, tick **Allow HTTPS traffic**, then **Save**.
@@ -19,4 +20,4 @@ Later, on the server:
 
 The page is separate from the agent: it lives in `/opt/jobastra-share` and `/var/www/jobastra-share`,
 updates every 2 minutes, and changes nothing in the `job-agent` folder. To update the page itself,
-run the install command again. How it works is described at the top of `jobastra-share.sh`.
+run `bash share/jobastra-share.sh update`, which keeps the link and password. How it works is described at the top of `jobastra-share.sh`.

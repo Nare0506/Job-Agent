@@ -1,144 +1,778 @@
 <!DOCTYPE html>
+<!-- A view-only copy of templates/dashboard.html, without the parts that start, answer or open anything.
+     Everything it shows comes from data.json, which export.py writes. Keep the two pages in step by hand. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>JobAstra results</title>
+<title>JobAstra</title>
 <link rel="icon" type="image/svg+xml" href="icon.svg">
+<script>try { const t = localStorage.getItem("jobhunter-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <style>
-  :root { color-scheme: light dark;
-    --bg: light-dark(#f3f5fb, #0a0f1d); --card: light-dark(#fff, #111a2d); --text: light-dark(#0f172a, #e8ecf8);
-    --muted: light-dark(#5b6782, #97a3c0); --line: light-dark(#e3e7f0, #222c45); --accent: light-dark(#4338ca, #a5b4fc);
-    --green: light-dark(#047857, #34d399); --amber: light-dark(#b45309, #fbbf24); --blue: light-dark(#1d4ed8, #60a5fa); }
+  :root {
+    color-scheme: light;
+    --bg: #f3f5fb; --card: #ffffff; --card2: #f7f8fc; --text: #0f172a; --muted: #5b6782; --line: #e3e7f0; --line2: #edf0f6;
+
+    --indigo: #4f46e5; --violet: #7c3aed; --pink: #db2777; --orange: #ea580c; --amber: #d97706; --green: #059669;
+    --teal: #0d9488; --cyan: #0891b2; --blue: #2563eb; --red: #e11d48; --slate: #64748b;
+    /* Chart colors (validated categorical palette, fixed order) */
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac;
+    --f1: #84b9f3; --f2: #519ced; --f3: #257de0; --f4: #1b64be;     /* ordinal blue ramp for the pipeline */
+    --below: #cbd2df; --track: #eef1f7;
+    --hero: linear-gradient(120deg, #312e81 0%, #4338ca 32%, #7c3aed 64%, #c026d3 100%);
+    --tint: 12%; --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 6px 20px rgba(15, 23, 42, .06);
+    --side-bg: #ffffff; --side-fg: #334155; --side-muted: #64748b; --side-title: #0f172a;
+    --side-hover: #f1f4fa; --side-active: #eef0fe; --side-chip: #eef1f7; --side-border: #e3e7f0;
+    --av-l1: 30%; --av-l2: 92%; --av-s2: 85%;
+  }
+  /* Dark theme: used when you pick Dark, or pick System and your device is in dark mode. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { color-scheme: dark;
+            --bg: #0a0f1d; --card: #111a2d; --card2: #0e1627; --text: #e8ecf8; --muted: #97a3c0; --line: #222c45; --line2: #1a233b;
+
+            --indigo: #818cf8; --violet: #a78bfa; --pink: #f472b6; --orange: #fb923c; --amber: #fbbf24; --green: #34d399;
+            --teal: #2dd4bf; --cyan: #22d3ee; --blue: #60a5fa; --red: #fb7185; --slate: #94a3b8;
+            --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b;
+            --f1: #1757ac; --f2: #2370cd; --f3: #338ced; --f4: #6aabf1;
+            --below: #34405c; --track: #1a233b;
+            --hero: linear-gradient(120deg, #1e1b4b 0%, #312e81 35%, #5b21b6 70%, #86198f 100%);
+            --tint: 18%; --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .28);
+            --side-bg: linear-gradient(180deg, #141235, #070b16); --side-fg: #e0e7ff; --side-muted: #a5b4fc; --side-title: #fff;
+            --side-hover: rgba(255,255,255,.07); --side-active: rgba(255,255,255,.12); --side-chip: rgba(255,255,255,.1); --side-border: rgba(255,255,255,.12);
+            --av-l1: 82%; --av-l2: 22%; --av-s2: 45%; }
+  }
+  :root[data-theme="dark"] { color-scheme: dark;
+            --bg: #0a0f1d; --card: #111a2d; --card2: #0e1627; --text: #e8ecf8; --muted: #97a3c0; --line: #222c45; --line2: #1a233b;
+
+            --indigo: #818cf8; --violet: #a78bfa; --pink: #f472b6; --orange: #fb923c; --amber: #fbbf24; --green: #34d399;
+            --teal: #2dd4bf; --cyan: #22d3ee; --blue: #60a5fa; --red: #fb7185; --slate: #94a3b8;
+            --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b;
+            --f1: #1757ac; --f2: #2370cd; --f3: #338ced; --f4: #6aabf1;
+            --below: #34405c; --track: #1a233b;
+            --hero: linear-gradient(120deg, #1e1b4b 0%, #312e81 35%, #5b21b6 70%, #86198f 100%);
+            --tint: 18%; --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .28);
+            --side-bg: linear-gradient(180deg, #141235, #070b16); --side-fg: #e0e7ff; --side-muted: #a5b4fc; --side-title: #fff;
+            --side-hover: rgba(255,255,255,.07); --side-active: rgba(255,255,255,.12); --side-chip: rgba(255,255,255,.1); --side-border: rgba(255,255,255,.12);
+            --av-l1: 82%; --av-l2: 22%; --av-s2: 45%; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         font-variant-numeric: tabular-nums; }
-  main { max-width: 1060px; margin: 0 auto; padding: 28px 20px 48px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
-  header img { width: 46px; height: 46px; }
-  h1 { font-size: 22px; line-height: 1.2; margin: 0; }
-  header p { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
-  .stats div, .list { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
-  .stats div { padding: 14px 16px; }
-  .stats b { display: block; font-size: 28px; line-height: 1.2; }
-  .stats span { color: var(--muted); font-size: 13.5px; }
-  .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
-  input, select { font: inherit; font-size: 16px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; min-height: 40px; }
-  input { flex: 1 1 220px; min-width: 0; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #count { color: var(--muted); font-size: 13.5px; }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
+  body { margin: 0; font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--text);
+         background: var(--bg); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6px; border-radius: 6px; background: var(--line2); }
+
+  /* ---------- Layout: sidebar + content ---------- */
+  .app { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100vh; }
+  aside { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 22px; padding: 22px 16px;
+          color: var(--side-fg); background: var(--side-bg); border-right: 1px solid var(--side-border); }
+  .brand { display: flex; gap: 12px; align-items: center; padding: 0 6px; }
+  .logo { width: 42px; height: 42px; flex: none; display: block; border-radius: 11px; box-shadow: 0 6px 16px rgba(244, 104, 31, .28); }
+  .brand h1 { margin: 0; color: var(--side-title); font-size: 18px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; }
+  .brand h1 b { font-weight: inherit; color: light-dark(#c2500a, #ffae3b); }
+  .brand small { color: var(--side-muted); font-size: 12px; opacity: .85; }
+  nav { display: grid; gap: 4px; }
+  nav .label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--side-muted); opacity: .8;
+               padding: 0 10px 6px; }
+  nav a { --c: #818cf8; display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 10px; color: var(--side-fg);
+          text-decoration: none; font-weight: 600; transition: background .15s; }
+  nav a:hover { background: var(--side-hover); text-decoration: none; }
+  nav a.active { background: var(--side-active); color: var(--side-title); box-shadow: inset 3px 0 0 var(--c); }
+  nav a .ico { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; font-size: 14px;
+               background: color-mix(in srgb, var(--c) 30%, transparent); }
+  nav a .n { margin-left: auto; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px;
+             background: var(--side-chip); color: var(--side-fg); }
+  nav a .n:empty { display: none; }
+  aside .tools { display: grid; gap: 8px; margin-top: auto; }
+  aside .tools button { width: 100%; justify-content: flex-start; background: var(--side-hover); color: var(--side-fg);
+                        border-color: var(--side-border); }
+  aside .tools button:hover { background: var(--side-active); }
+  .safety { font-size: 12px; line-height: 1.45; color: var(--side-muted); padding: 12px; border-radius: 12px;
+            background: rgba(129, 140, 248, .1); border: 1px solid rgba(129, 140, 248, .22); }
+  .safety b { color: var(--side-title); display: block; margin-bottom: 2px; }
+
+  .content { padding: 24px 32px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-content: start; max-width: 1480px; width: 100%; }
+
+  /* ---------- Hero ---------- */
+  .hero { position: relative; overflow: hidden; border-radius: 20px; padding: 26px 28px 24px; color: #fff; background: var(--hero);
+          box-shadow: 0 14px 40px rgba(79, 70, 229, .28); }
+  .hero::before, .hero::after { content: ""; position: absolute; border-radius: 50%; pointer-events: none; }
+  .hero::before { width: 420px; height: 420px; right: -120px; top: -220px; background: radial-gradient(circle, rgba(255,255,255,.22), transparent 65%); }
+  .hero::after { width: 300px; height: 300px; left: 38%; bottom: -220px; background: radial-gradient(circle, rgba(244,114,182,.35), transparent 65%); }
+  .hero-top { position: relative; z-index: 1; display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .hero-top .grow { flex: 1; min-width: 280px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+             color: rgba(255,255,255,.8); }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 0 4px rgba(74,222,128,.25); }
+  .hero h2 { margin: 6px 0 4px; font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; }
+  .hero p { margin: 0; color: rgba(255,255,255,.85); font-size: 14.5px; max-width: 760px; }
+  .hero .actions { display: flex; gap: 10px; align-items: center; }
+  .hero .today { font-size: 13px; font-weight: 600; padding: 7px 13px; border-radius: 999px; background: rgba(255,255,255,.14);
+                 border: 1px solid rgba(255,255,255,.22); white-space: nowrap; }
+  .theme { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); }
+  .hero .theme button { padding: 5px 12px; border-radius: 999px; font-size: 13px; color: #fff; background: transparent; border: 0; box-shadow: none; }
+  .hero .theme button:hover:not(:disabled) { background: rgba(255,255,255,.12); box-shadow: none; }
+  .hero .theme button[aria-checked="true"] { background: #fff; color: #3730a3; box-shadow: 0 2px 8px rgba(15,23,42,.2); }
+  .hero button { background: #fff; color: #3730a3; border-color: transparent; box-shadow: 0 4px 14px rgba(15,23,42,.2); }
+  .hero button:hover:not(:disabled) { background: #eef2ff; }
+  .headline { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }
+  .headline div { padding: 14px 16px; border-radius: 14px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18);
+                  backdrop-filter: blur(4px); }
+  .headline b { display: block; font-size: 32px; font-weight: 800; line-height: 1.05; letter-spacing: -.02em; }
+  .headline span { font-size: 13px; color: rgba(255,255,255,.82); font-weight: 600; }
+
+  /* ---------- Section headings ---------- */
+  .section-title { display: flex; align-items: baseline; gap: 10px; margin: 6px 2px -8px; }
+  .section-title h3 { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .section-title span { flex: 1; height: 1px; background: var(--line); align-self: center; }
+
+  /* ---------- Cards ---------- */
+  .card { --c: var(--indigo); position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px;
+          box-shadow: var(--shadow); }
+  section.card::before { content: ""; position: absolute; inset: -1px -1px auto -1px; height: 4px; border-radius: 16px 16px 0 0;
+                         background: linear-gradient(90deg, var(--c), color-mix(in srgb, var(--c) 35%, #ec4899)); }
+  #run { --c: var(--violet); } #sites-card { --c: var(--cyan); } #daily { --c: var(--green); } #jobs { --c: var(--orange); }
+  .card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .card-head .ico { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; font-size: 18px;
+                    background: color-mix(in srgb, var(--c) var(--tint), transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+  .card-head h3 { margin: 0; font-size: 17px; font-weight: 750; }
+  .card-head p { margin: 1px 0 0; color: var(--muted); font-size: 13px; max-width: 820px; }
+  .card-head .grow { flex: 1; min-width: 200px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px; border-radius: 12px;
+             background: var(--card2); border: 1px solid var(--line2); }
+  .toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+
+  /* ---------- Stat tiles ---------- */
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 1360px) { .content > .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .stat { --c: var(--indigo); position: relative; overflow: hidden; display: flex; gap: 14px; align-items: center; padding: 16px 18px;
+          border-radius: 16px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .stat::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+                  background: radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--c) 14%, transparent), transparent 60%); }
+  .stat i { position: relative; font-style: normal; width: 46px; height: 46px; flex: none; display: grid; place-items: center; border-radius: 14px; font-size: 20px;
+            background: linear-gradient(135deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 10%, transparent));
+            border: 1px solid color-mix(in srgb, var(--c) 30%, transparent); }
+  .stat > div { position: relative; min-width: 0; }
+  .stat b { display: block; font-size: 26px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em; }
+  .stat span { display: block; font-size: 13px; color: var(--text); font-weight: 650; white-space: nowrap; }
+  .stat small { display: block; font-size: 12px; color: var(--muted); font-weight: 500; line-height: 1.35; margin-top: 1px; }
+  .stat.g1 { --c: var(--violet); } .stat.g2 { --c: var(--blue); } .stat.g3 { --c: var(--cyan); }
+  .stat.g4 { --c: var(--green); } .stat.g5 { --c: var(--pink); } .stat.g6 { --c: var(--orange); }
+  .content > .stats .stat { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .card .stats { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .card .stats .stat { box-shadow: none; background: var(--card2); }
+
+  /* ---------- Insight charts ---------- */
+  .insights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .chart-card { padding: 18px 20px 20px; }
+  .chart-card h4 { margin: 0; font-size: 15px; font-weight: 750; }
+  .chart-card .sub { margin: 2px 0 14px; color: var(--muted); font-size: 12.5px; }
+  .chart-empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+  .hbars { display: grid; gap: 10px; }
+  .hbar { display: grid; grid-template-columns: 128px minmax(0, 1fr) 70px; gap: 12px; align-items: center; font-size: 13px; }
+  .hbar .name { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hbar .track { height: 22px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .hbar .fill { display: block; height: 100%; min-width: 3px; border-radius: 0 4px 4px 0; background: var(--bc, var(--s1)); transition: width .5s ease; }
+  .hbar .val { font-weight: 750; text-align: right; white-space: nowrap; }
+  .hbar .val small { color: var(--muted); font-weight: 600; margin-left: 4px; }
+  .hist { position: relative; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 6px; align-items: end; height: 150px;
+          padding-top: 18px; border-bottom: 1px solid var(--line); }
+  .hist .col { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; cursor: default; }
+  .hist .col i { display: block; width: 100%; max-width: 34px; border-radius: 4px 4px 0 0; background: var(--below); transition: height .5s ease; }
+  .hist .col.ok i { background: var(--s1); }
+  .hist .col b { font-size: 12px; font-weight: 750; margin-bottom: 4px; }
+  .hist .col b:empty { display: none; }
+  .hist .threshold { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--muted); opacity: .7; }
+  .hist .threshold span { position: absolute; top: -2px; left: 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+  .hist-axis { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 6px; margin-top: 6px; font-size: 11.5px; color: var(--muted); text-align: center; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; font-size: 12.5px; color: var(--text); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend span::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--lc); }
+  .legend span em { font-style: normal; color: var(--muted); font-weight: 600; }
+  .stack { display: flex; gap: 2px; height: 26px; border-radius: 6px; overflow: hidden; background: var(--track); }
+  .stack i { display: block; height: 100%; background: var(--lc); min-width: 4px; transition: flex-grow .5s ease; }
+  .stack + .legend { margin-top: 14px; }
+  .rate { display: flex; align-items: baseline; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line2); font-size: 13px; color: var(--muted); }
+  .rate b { font-size: 20px; color: var(--text); font-weight: 800; }
+  #tip { position: fixed; z-index: 50; pointer-events: none; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+         color: #f8fafc; background: rgba(15, 23, 42, .94); box-shadow: 0 6px 20px rgba(0,0,0,.25); opacity: 0; transition: opacity .1s; white-space: nowrap; }
+
+  /* ---------- Controls ---------- */
+  button, .btn { font: inherit; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
+                 border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; text-decoration: none;
+                 transition: background .15s, box-shadow .15s, border-color .15s; }
+  button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--c, var(--indigo)) 45%, var(--line));
+                                box-shadow: 0 2px 8px color-mix(in srgb, var(--c, var(--indigo)) 18%, transparent); }
+  button.primary { background: linear-gradient(135deg, #6366f1, #8b5cf6 55%, #d946ef); border-color: transparent; color: #fff;
+                   box-shadow: 0 4px 14px rgba(139, 92, 246, .35); }
+  #sites-card button.primary { background: linear-gradient(135deg, #0891b2, #0ea5e9); box-shadow: 0 4px 14px rgba(14, 165, 233, .3); }
+  button.danger { background: linear-gradient(135deg, #e11d48, #f43f5e); border-color: transparent; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; box-shadow: none; }
+  input, select { font: inherit; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid color-mix(in srgb, var(--c, var(--indigo)) 60%, transparent); outline-offset: 1px; }
+  input[type=number] { width: 72px; }
+  input[type=checkbox] { accent-color: var(--c, var(--indigo)); width: 15px; height: 15px; margin: 0; }
+  input.search { min-width: 260px;
+                 background: var(--card); }
+  label { display: inline-flex; gap: 7px; align-items: center; font-weight: 500; }
+  label.chip { padding: 6px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+  label.chip:has(input:checked) { border-color: color-mix(in srgb, var(--c) 55%, transparent);
+                                  background: color-mix(in srgb, var(--c) var(--tint), var(--card)); }
+  .field { color: var(--muted); font-size: 13px; }
+  .count { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-left: auto; }
+  .filters { margin-bottom: 12px; }
+
+  /* ---------- Live output ---------- */
+  .terminal { margin-top: 14px; border-radius: 14px; overflow: hidden; border: 1px solid #262a44; background: #0b0d1a;
+              box-shadow: 0 10px 30px rgba(15, 23, 42, .18); }
+  .terminal .bar { display: flex; align-items: center; gap: 7px; padding: 9px 14px; background: #14172b; color: #a5adcf;
+                   font-size: 12px; font-weight: 600; border-bottom: 1px solid #262a44; }
+  .terminal .bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .terminal .bar i:nth-child(1) { background: #ff5f57; } .terminal .bar i:nth-child(2) { background: #febc2e; }
+  .terminal .bar i:nth-child(3) { background: #28c840; margin-right: 8px; }
+  pre#out { margin: 0; padding: 14px 16px; height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #dfe3fb;
+            font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  pre#out:empty::before { content: "Output from the agent shows here when a run starts."; color: #6b7299; }
+  #inputForm { margin-top: 10px; }
+
+  #status { --c: var(--slate); display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700; padding: 5px 12px;
+            border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent);
+            border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  #status.running { --c: var(--blue); } #status.waiting { --c: var(--amber); } #status.done { --c: var(--green); } #status.failed { --c: var(--red); }
+  #status.running::before, #status.waiting::before { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  #prompt { --pc: var(--violet); display: none; margin-top: 14px; border-radius: 14px; padding: 16px 18px;
+            border: 1px solid color-mix(in srgb, var(--pc) 45%, transparent); border-left: 5px solid var(--pc);
+            background: color-mix(in srgb, var(--pc) 9%, var(--card)); }
+  #prompt.submit { --pc: var(--amber); } #prompt.login { --pc: var(--blue); }
+  #prompt h3 { margin: 0 0 4px; font-size: 15.5px; }
+  #prompt pre { white-space: pre-wrap; margin: 10px 0; font-size: 12.5px; max-height: 200px; overflow: auto; padding: 10px 12px;
+                border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+  #prompt pre:empty { display: none; }
+
+  /* ---------- Tables ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
   table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-size: 13px; font-weight: 600; }
-  tr:last-child td { border-bottom: 0; }
-  td { overflow-wrap: anywhere; }
-  td.when, td.score, td.site, td.status { white-space: nowrap; }
-  td.when, td.site { color: var(--muted); }
-  td.company { font-weight: 600; }
-  .st { font-weight: 600; color: var(--muted); }
-  .st.ok { color: var(--green); } .st.maybe { color: var(--amber); } .st.ready { color: var(--blue); }
-  .empty { padding: 28px 16px; margin: 0; text-align: center; color: var(--muted); }
-  #more { display: block; margin: 14px auto; font: inherit; font-weight: 600; padding: 9px 18px; min-height: 42px; border-radius: 9px;
-          color: inherit; background: var(--bg); border: 1px solid var(--line); cursor: pointer; }
-  [hidden] { display: none !important; }
-  @media (max-width: 720px) {
-    .stats { grid-template-columns: 1fr 1fr; }
-    thead { display: none; }
-    tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-    tr:last-child { border-bottom: 0; }
-    td { padding: 0; border: 0; } td.company, td.title { flex: 1 0 100%; }
-    td.company { order: -2; } td.title { order: -1; }
-    td:empty { display: none; }
+  th, td { text-align: left; padding: 10px 10px; vertical-align: middle; }
+  thead th { position: sticky; top: 0; font-size: 11.5px; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+             white-space: nowrap; background: color-mix(in srgb, var(--c) 6%, var(--card2)); border-bottom: 1px solid var(--line); user-select: none; }
+  thead th[data-k], thead th[data-pk] { cursor: pointer; }
+  thead th[data-k]:hover, thead th[data-pk]:hover { color: var(--text); }
+  th.sorted { color: var(--c); }
+  th.sorted::after { content: " ↓"; } th.sorted.asc::after { content: " ↑"; }
+  tbody tr { border-top: 1px solid var(--line2); }
+  tbody tr:first-child { border-top: 0; }
+  tbody tr:nth-child(even) { background: color-mix(in srgb, var(--card2) 70%, transparent); }
+  tbody tr:hover { background: color-mix(in srgb, var(--c) 6%, transparent); }
+  td.company { font-weight: 650; white-space: nowrap; }
+  .avatar { --h: 250; display: inline-grid; place-items: center; width: 28px; height: 28px; margin-right: 9px; border-radius: 8px; vertical-align: middle;
+            font-size: 12px; font-weight: 800; color: hsl(var(--h) 70% var(--av-l1)); background: hsl(var(--h) var(--av-s2) var(--av-l2)); }
+  td.title { min-width: 140px; }
+  td.date small { display: block; font-size: 11.5px; opacity: .8; }
+  td.files { min-width: 0; }
+  td.files a.file { display: flex; width: max-content; }
+  td.reason { min-width: 150px; max-width: 230px; color: var(--muted); font-size: 13px; }
+  td.reason .notes { display: block; font-size: 12px; margin-top: 3px; opacity: .85; }
+  td.nowrap { white-space: nowrap; }
+  a { color: var(--c, var(--indigo)); font-weight: 600; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .muted { color: var(--muted); }
+  .empty { text-align: center; padding: 26px; color: var(--muted); }
+
+  .score { --c: var(--slate); display: inline-flex; align-items: center; gap: 8px; font-weight: 750; font-size: 13px; white-space: nowrap; }
+  .score .meter { width: 50px; height: 7px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .score .meter i { display: block; height: 100%; border-radius: 99px; background: var(--c); }
+  .score.hi { --c: var(--green); } .score.mid { --c: var(--amber); } .score.lo { --c: var(--red); }
+
+  .pill { --c: var(--slate); display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+          font-weight: 650; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent);
+          border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+  .pill.SUBMITTED { --c: var(--green); }
+  .pill.TAILORED_DRY_RUN { --c: var(--blue); }
+  .pill.APPROVED_UNCONFIRMED, .pill.RETRY_BROWSER { --c: var(--amber); }
+  .pill.NOT_SUBMITTED, .pill.SKIPPED_BY_USER { --c: var(--violet); }
+  .pill.SKIPPED_LOW_SCORE, .pill.JOB_CLOSED { --c: var(--slate); }
+  .pill.LOGIN_REQUIRED, .pill.BLOCKED { --c: var(--pink); }
+  .pill.ERROR, .pill.SUBMITTED_WITHOUT_APPROVAL { --c: var(--red); }
+  .pill.applied { --c: var(--teal); }
+  .pill.portal::before { display: block; }
+
+  /* One color per job site, used everywhere a site appears (tiles, pills, the "Where jobs come from" chart). */
+  .linkedin { --sc: var(--s1); } .indeed { --sc: var(--s2); } .dice { --sc: var(--s3); } .monster { --sc: var(--s4); } .ziprecruiter { --sc: var(--s5); }
+  .pill.portal { --c: var(--text); background: color-mix(in srgb, var(--sc, var(--slate)) 14%, transparent);
+                 border-color: color-mix(in srgb, var(--sc, var(--slate)) 40%, transparent); }
+  .pill.portal::before { background: var(--sc, var(--slate)); }
+
+  .site { font-weight: 650; } .site + .muted { display: block; font-size: 11.5px; margin-top: 4px; max-width: 140px; overflow-wrap: anywhere; }
+  td a.file { --c: var(--teal); display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 8px; font-size: 12px;
+              margin: 0 4px 4px 0; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  td a.file:hover { text-decoration: none; background: color-mix(in srgb, var(--c) calc(var(--tint) + 10%), transparent); }
+  td a.file.cover { --c: var(--violet); }
+
+  /* ---------- Job site tiles ---------- */
+  .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+  .sites .site { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; padding: 13px 14px;
+                 border-radius: 13px; font-size: 12.5px; font-weight: 500; background: var(--card2); border: 1px solid var(--line);
+                 border-top: 3px solid var(--sc, var(--slate)); }
+  .sites .site::before { content: attr(data-initial); grid-row: span 3; width: 40px; height: 40px; display: grid; place-items: center;
+                         border-radius: 11px; color: var(--text); font-size: 16px; font-weight: 800;
+                         background: color-mix(in srgb, var(--sc, var(--slate)) 22%, transparent); border: 1px solid var(--sc, var(--slate)); }
+  .sites .site b { font-size: 14px; font-weight: 750; color: var(--text); }
+  .sites .site b em { font-style: normal; color: var(--muted); font-weight: 600; }
+  .sites .site .ok { color: var(--green); font-weight: 650; } .sites .site .bad { color: var(--red); font-weight: 650; }
+  .sites .site .warn { color: var(--amber); font-weight: 650; }
+
+  @media print {
+    body { background: #fff; } aside, #run, .filters, .hero .actions { display: none !important; }
+    .app { grid-template-columns: 1fr; } .card, .stat { box-shadow: none; break-inside: avoid; }
+  }
+
+  /* ---------- Small screens ---------- */
+  @media (max-width: 1100px) { .insights { grid-template-columns: 1fr; } }
+  @media (max-width: 980px) {
+    .app { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 14px 16px; gap: 12px; }
+    nav { display: flex; flex-wrap: wrap; } nav .label, .safety { display: none; }
+    aside .tools { margin: 0 0 0 auto; display: flex; } aside .tools button { width: auto; }
+    .content { padding: 18px 16px 30px; }
+    .headline { grid-template-columns: 1fr; }
+    .hero .today { display: none; }
   }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <img src="icon.svg" alt="">
-    <div><h1>JobAstra results</h1><p id="updated">Loading…</p></div>
-  </header>
-  <section class="stats" id="stats" aria-label="Totals"></section>
-  <section class="list" aria-label="Jobs">
-    <div class="tools">
-      <input id="search" type="search" placeholder="Search company or job title" aria-label="Search company or job title">
-      <select id="status" aria-label="Status"></select>
-      <span id="count" aria-live="polite"></span>
+<div id="tip" role="tooltip"></div>
+<div class="app">
+<aside>
+  <div class="brand">
+    <img class="logo" src="icon.svg" alt="">
+    <div><h1 id="brand">Job<b>Astra</b></h1><small>Job application agent</small></div>
+  </div>
+  <nav id="nav">
+    <div class="label">Workspace</div>
+    <a href="#overview" style="--c:#818cf8"><span class="ico">📊</span>Overview</a>
+    <a href="#insights" style="--c:#f472b6"><span class="ico">📈</span>Insights</a>
+    <a href="#sites-card" style="--c:#22d3ee"><span class="ico">🌐</span>Job sites<span class="n" id="navSites"></span></a>
+    <a href="#daily" style="--c:#34d399"><span class="ico">🗓️</span>Daily runs<span class="n" id="navRuns"></span></a>
+    <a href="#jobs" style="--c:#fb923c"><span class="ico">💼</span>Jobs<span class="n" id="navJobs"></span></a>
+  </nav>
+  <div class="tools">
+    <div class="safety"><b>👁️ View only</b>You can look at everything here. Nothing on this page can start, change or submit anything.</div>
+    <button id="refresh">🔄 Refresh data</button>
+  </div>
+</aside>
+
+<main class="content">
+  <header class="hero" id="overview">
+    <div class="hero-top">
+      <div class="grow">
+        <div class="eyebrow">AI job search agent</div>
+        <h2 id="heroName">JobAstra</h2>
+        <p id="heroLine">Finds jobs, scores how well each one fits, tailors the resume and cover letter, and applies. <span id="updated"></span></p>
+      </div>
+      <div class="actions">
+        <span class="today" id="today"></span>
+        <div class="theme" role="radiogroup" aria-label="Color theme" id="themeSwitch">
+          <button type="button" data-theme="light" role="radio" title="Light theme">☀️ Light</button>
+          <button type="button" data-theme="dark" role="radio" title="Dark theme">🌙 Dark</button>
+          <button type="button" data-theme="system" role="radio" title="Follow this device's appearance setting">💻 Auto</button>
+        </div>
+      </div>
     </div>
-    <table>
-      <thead><tr><th>Date</th><th>Company</th><th>Job title</th><th>Match</th><th>Site</th><th>Status</th></tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <p class="empty" id="empty" hidden></p>
-    <button id="more" type="button" hidden>Show more</button>
+    <div class="headline" id="headline"></div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="section-title" id="insights"><h3>Insights</h3><span></span></div>
+  <div class="insights">
+    <div class="card chart-card">
+      <h4>Application pipeline</h4>
+      <p class="sub">How many jobs make it through each step, from found to submitted.</p>
+      <div class="hbars" id="funnel"></div>
+      <div class="rate" id="funnelRate"></div>
+    </div>
+    <div class="card chart-card">
+      <h4>Match scores</h4>
+      <p class="sub">How well the jobs found fit the resume. The agent applies only at <b><bdi class="min-score">7</bdi>/10</b> or higher.</p>
+      <div id="hist"></div>
+      <div class="legend"><span style="--lc:var(--s1)"><bdi>Scored <bdi class="min-score">7</bdi>+ (applies)</bdi></span><span style="--lc:var(--below)"><bdi>Below <bdi class="min-score">7</bdi> (skipped)</bdi></span></div>
+    </div>
+    <div class="card chart-card">
+      <h4>Where jobs come from</h4>
+      <p class="sub">Jobs found on each job site, and how many of them were submitted.</p>
+      <div class="hbars" id="sources"></div>
+    </div>
+    <div class="card chart-card">
+      <h4>Where every job stands</h4>
+      <p class="sub">The latest status of each job the agent has handled.</p>
+      <div id="statusMix"></div>
+    </div>
+  </div>
+
+  <div class="section-title"><h3>Workspace</h3><span></span></div>
+
+  <section class="card" id="sites-card">
+    <div class="card-head">
+      <div class="ico">🌐</div>
+      <div class="grow"><h3>Applications on job sites</h3>
+        <p>Applications found on LinkedIn, Indeed, Dice, Monster and ZipRecruiter at the last sync.</p></div>
+    </div>
+    <div class="sites" id="sites"></div>
+    <div class="row filters">
+      <input id="paSearch" class="search" placeholder="🔍 Search company, title, status">
+      <select id="paPortal"><option value="">All sites</option></select>
+      <select id="paStatus"><option value="">All statuses</option></select>
+      <span class="count" id="paCount"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="paTable">
+        <thead><tr>
+          <th data-pk="date">Applied</th><th data-pk="portal">Site</th><th data-pk="company">Company</th>
+          <th data-pk="title">Title</th><th data-pk="location">Location</th><th data-pk="status">Status</th><th data-pk="synced">Last synced</th>
+        </tr></thead>
+        <tbody id="paRows"></tbody>
+      </table>
+      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet.</p>
+    </div>
+  </section>
+
+  <section class="card" id="daily">
+    <div class="card-head">
+      <div class="ico">🗓️</div>
+      <div class="grow"><h3>Daily runs</h3>
+        <p>Unattended runs. Each one applies only to jobs no earlier run has seen.</p></div>
+    </div>
+    <div class="stats" id="runStats"></div>
+    <div class="table-wrap" style="margin-top:14px">
+      <table>
+        <thead><tr><th>Started</th><th>Run</th><th>Submitted</th><th>Needs attention</th><th>New jobs</th><th>Already seen</th><th>Result</th><th>Submitted jobs</th></tr></thead>
+        <tbody id="runRows"></tbody>
+      </table>
+      <p class="empty" id="runsEmpty" style="display:none">No runs recorded yet.</p>
+    </div>
+  </section>
+
+  <section class="card" id="jobs">
+    <div class="card-head">
+      <div class="ico">💼</div>
+      <div class="grow"><h3>Jobs</h3><p>Every job the agent has found, with its match score and where it stands.</p></div>
+    </div>
+    <div class="row filters">
+      <input id="search" class="search" placeholder="🔍 Search company, title">
+      <select id="statusFilter"><option value="">All statuses</option></select>
+      <label class="field">Min score <input type="number" id="minScore" min="0" max="10" value="0"></label>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th data-k="date">Date</th><th data-k="score">Score</th><th data-k="company">Company</th>
+          <th data-k="title">Title</th><th data-k="site">Site</th><th data-k="status">Status</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty" style="display:none">No jobs yet.</p>
+    </div>
   </section>
 </main>
-<script>
-const $ = id => document.getElementById(id);
-const PAGE = 100, CLS = { "Submitted": "ok", "Sent, not confirmed": "maybe", "Resume ready": "ready" };
-let jobs = [], shown = PAGE;
+</div>
 
-function el(tag, cls, text) {   // textContent only: company names and titles come from job sites
+<script>
+let MIN_SCORE = 7, runs = { submitted_today: 0, runs: [] };
+const $ = id => document.getElementById(id);
+let jobs = [], sortKey = "date", sortAsc = false;
+
+function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  kids.forEach(k => k && e.append(k));
   return e;
 }
-const day = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
 
-function totals() {
-  const sent = jobs.filter(j => j.status === "Submitted");
-  const week = Date.now() / 1000 - 7 * 86400;
+
+// Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
+const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
+  NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by owner", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
+  BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
+  JOB_CLOSED: "Job closed" };
+const statusLabel = s => STATUS_LABELS[s] || (s || "").toLowerCase().replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+const stat = (cls, icon, value, label, sub) => el("div", { class: "stat " + cls }, el("i", { text: icon }),
+  el("div", {}, el("b", { text: String(value) }), el("span", { text: label }), sub ? el("small", { text: sub }) : null));
+
+// Company initials on a soft color picked from the name, so each company keeps its own color.
+function avatar(name) {
+  let h = 0; for (const ch of name || "") h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const initials = (name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
+  return el("span", { class: "avatar", style: `--h:${h}`, "aria-hidden": "true", text: initials });
+}
+const pct = (n, d) => d ? Math.round(100 * n / d) : 0;
+const SITE_ORDER = ["linkedin", "indeed", "dice", "monster", "ziprecruiter"];
+
+// ---------------- Daily runs ----------------
+function showRuns() {
+  const d = runs;
+  const last = d.runs[0];
+  const items = [["Submitted today", d.submitted_today],
+                 ["Last run submitted", last ? last.Submitted : "-"],
+                 ["Last run needs attention", last ? last["Needs You"] : "-"]];
+  $("runStats").replaceChildren(...items.map(([l, v], i) => stat("g" + [4, 2, 6][i], ["✅", "🕓", "🙋"][i], v, l,
+    [`${d.runs.length} runs recorded`, last ? `Started ${last.Started}` : "No runs yet", "Questions it couldn't answer"][i])));
+  $("navRuns").textContent = d.runs.length || "";
+  $("runRows").replaceChildren(...d.runs.map(r => el("tr", {},
+    ...[r.Started, r.Label, r.Submitted, r["Needs You"], r["New Jobs"], r["Duplicates Skipped"], r.Result, r["Submitted Jobs"]]
+      .map((v, i) => el("td", { class: i < 2 ? "nowrap muted" : i === 7 ? "reason" : "", text: v || "" })))));
+  $("runsEmpty").style.display = d.runs.length ? "none" : "";
+}
+
+// ---------------- Jobs ----------------
+function showJobs() {
+  const statuses = [...new Set(jobs.map(j => j.status))].sort();
+  const sel = $("statusFilter"), cur = sel.value;
+  sel.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: statusLabel(s) })));
+  sel.value = statuses.includes(cur) ? cur : "";
+  $("navJobs").textContent = jobs.length || "";
+  renderStats(); renderJobs();
+}
+
+const SUBMITTED = j => j.status === "SUBMITTED";
+const ATTENTION = j => /ERROR|BLOCKED|LOGIN|UNCONFIRMED|WITHOUT|RETRY/.test(j.status);
+const TAILORED = j => j.has_resume || ["TAILORED_DRY_RUN", "SUBMITTED", "APPROVED_UNCONFIRMED", "NOT_SUBMITTED", "SKIPPED_BY_USER",
+  "LOGIN_REQUIRED", "BLOCKED", "RETRY_BROWSER", "SUBMITTED_WITHOUT_APPROVAL"].includes(j.status);
+
+function renderStats() {
+  const c = s => jobs.filter(j => j.status === s).length;
   const scored = jobs.filter(j => j.score !== null);
-  const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) + "/10" : "-";
-  $("stats").replaceChildren(...[[sent.length, "Applications submitted"], [sent.filter(j => j.when >= week).length, "Submitted in the last 7 days"],
-    [jobs.length, "Jobs reviewed"], [avg, "Average match score"]].map(([v, l]) => {
-      const d = el("div"); d.append(el("b", "", String(v)), el("span", "", l)); return d; }));
+  const avg = scored.length ? (scored.reduce((a, j) => a + j.score, 0) / scored.length).toFixed(1) : "-";
+  const strong = scored.filter(j => j.score >= MIN_SCORE).length;
+  const submitted = jobs.filter(SUBMITTED).length;
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const subWeek = jobs.filter(j => SUBMITTED(j) && (j.date || "") >= weekAgo).length;
+  const dates = jobs.map(j => (j.date || "").slice(0, 10)).filter(Boolean).sort();
+  const since = dates.length ? new Date(dates[0] + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+
+  $("headline").replaceChildren(...[
+    [jobs.length, since ? `jobs found since ${since}` : "jobs found"],
+    [submitted, "applications submitted"],
+    [avg === "-" ? "-" : avg + "/10", "average match score"],
+  ].map(([v, l]) => el("div", {}, el("b", { text: String(v) }), el("span", { text: l }))));
+
+  const items = [
+    ["g1", "💼", jobs.length, "Jobs found", `${scored.length} scored`],
+    ["g2", "🎯", strong, "Strong matches", `${pct(strong, scored.length)}% scored ${MIN_SCORE}+`],
+    ["g3", "📝", jobs.filter(TAILORED).length, "Resumes tailored", `${c("TAILORED_DRY_RUN")} not applied yet`],
+    ["g4", "✅", submitted, "Submitted", `${subWeek} in the last 7 days`],
+    ["g5", "🌐", pa.apps.length, "On job sites", `${Object.keys(pa.state || {}).length} sites synced`],
+    ["g6", "⚠️", jobs.filter(ATTENTION).length, "Needs attention", "Errors, logins, unconfirmed"],
+  ];
+  $("stats").replaceChildren(...items.map(([g, icon, v, l, sub]) => stat(g, icon, v, l, sub)));
+  renderCharts(scored, strong, submitted);
 }
 
-function statuses() {
-  const now = $("status").value, n = {};
-  jobs.forEach(j => n[j.status] = (n[j.status] || 0) + 1);
-  $("status").replaceChildren(...[["", `All results (${jobs.length})`], ...Object.keys(n).sort((a, b) => n[b] - n[a]).map(s => [s, `${s} (${n[s]})`])]
-    .map(([v, t]) => { const o = el("option", "", t); o.value = v; return o; }));
-  if (now in n) $("status").value = now;
+// ---------------- Insight charts ----------------
+const tipAttr = text => ({ "data-tip": text, tabindex: "0", "aria-label": text });
+function hbar(name, value, max, color, extra, tip, cls) {
+  return el("div", { class: "hbar" + (cls ? " " + cls : ""), ...tipAttr(tip) },
+    el("span", { class: "name", text: name }),
+    el("span", { class: "track" }, el("i", { class: "fill", style: `width:${max ? (100 * value / max) : 0}%;--bc:${color}` })),
+    el("span", { class: "val" }, String(value), extra ? el("small", { text: extra }) : null));
+}
+function renderCharts(scored, strong, submitted) {
+  const none = msg => el("p", { class: "chart-empty", text: msg });
+  const total = jobs.length;
+
+  // Pipeline: found -> strong match -> tailored -> submitted (ordinal blue ramp).
+  const tailored = jobs.filter(TAILORED).length;
+  const steps = [["Found", total, "var(--f1)"], [`Scored ${MIN_SCORE}+`, strong, "var(--f2)"],
+                 ["Resume tailored", tailored, "var(--f3)"], ["Submitted", submitted, "var(--f4)"]];
+  $("funnel").replaceChildren(...(total ? steps.map(([n, v, col]) =>
+    hbar(n, v, total, col, `${pct(v, total)}%`, `${n}: ${v} of ${total} jobs (${pct(v, total)}%)`)) : [none("No jobs yet. ")]));
+  $("funnelRate").replaceChildren(...(strong ? [el("b", { text: `${pct(submitted, strong)}%` }),
+    el("span", { text: `of strong matches were submitted (${submitted} of ${strong})` })] : []));
+
+  // Score histogram 1..10 with the apply threshold.
+  const bins = Array.from({ length: 10 }, (_, i) => scored.filter(j => j.score === i + 1).length);
+  const top = Math.max(1, ...bins);
+  const hist = el("div", { class: "hist" }, ...bins.map((n, i) => el("div", {
+      class: "col" + (i + 1 >= MIN_SCORE ? " ok" : ""), ...tipAttr(`Score ${i + 1}/10: ${n} job${n === 1 ? "" : "s"}`) },
+    el("b", { text: n ? String(n) : "" }), el("i", { style: `height:${n ? Math.max(4, 100 * n / top * 0.86) : 0}%` }))));
+  hist.append(el("div", { class: "threshold", style: `left:calc(${(MIN_SCORE - 1) * 10}% - 3px)` }, el("span", { text: `Applies at ${MIN_SCORE}+` })));
+  $("hist").replaceChildren(...(scored.length ? [hist, el("div", { class: "hist-axis" }, ...bins.map((_, i) => el("span", { text: String(i + 1) })))]
+                                              : [none("No scored jobs yet.")]));
+
+  // Jobs by site, one color per site (same colors as the site tiles and pills).
+  const bySite = {};
+  jobs.forEach(j => { const k = j.site || "other"; (bySite[k] ||= { name: j.site_name || "Other", n: 0, sub: 0 }); bySite[k].n++; if (SUBMITTED(j)) bySite[k].sub++; });
+  const rows = Object.entries(bySite).sort((a, b) => b[1].n - a[1].n || SITE_ORDER.indexOf(a[0]) - SITE_ORDER.indexOf(b[0]));
+  const maxN = Math.max(1, ...rows.map(([, v]) => v.n));
+  $("sources").replaceChildren(...(rows.length ? rows.map(([k, v]) =>
+    hbar(v.name, v.n, maxN, "var(--sc, var(--slate))", `${v.sub} sent`, `${v.name}: ${v.n} jobs found, ${v.sub} submitted`, k))
+    : [none("No jobs yet.")]));
+
+  // Status mix: one segmented bar + legend with counts.
+  const groups = [["Submitted", j => j.status === "SUBMITTED", "var(--green)"],
+                  ["Tailored, not applied", j => j.status === "TAILORED_DRY_RUN", "var(--blue)"],
+                  ["Needs attention", ATTENTION, "var(--amber)"],
+                  ["Skipped by owner", j => ["NOT_SUBMITTED", "SKIPPED_BY_USER"].includes(j.status), "var(--violet)"],
+                  ["Low score", j => j.status === "SKIPPED_LOW_SCORE", "var(--slate)"]];
+  const counted = groups.map(([n, f, col]) => [n, jobs.filter(f).length, col]);
+  const other = total - counted.reduce((a, [, v]) => a + v, 0);
+  if (other > 0) counted.push(["Other", other, "var(--pink)"]);
+  const shown = counted.filter(([, v]) => v);
+  $("statusMix").replaceChildren(...(total ? [
+    el("div", { class: "stack" }, ...shown.map(([n, v, col]) => el("i", { style: `flex-grow:${v};--lc:${col}`, ...tipAttr(`${n}: ${v} (${pct(v, total)}%)`) }))),
+    el("div", { class: "legend" }, ...shown.map(([n, v, col]) => el("span", { style: `--lc:${col}` }, n + " ", el("em", { text: `${v} · ${pct(v, total)}%` })))),
+    el("div", { class: "rate" }, el("b", { text: `${pct(jobs.filter(ATTENTION).length, total)}%` }),
+       el("span", { text: "of jobs need a look (errors, logins or unconfirmed submits)" })),
+  ] : [none("No jobs yet.")]));
 }
 
-function render() {
-  const q = $("search").value.trim().toLowerCase(), st = $("status").value;
-  const list = jobs.filter(j => (!st || j.status === st) && (!q || (j.company + " " + j.title).toLowerCase().includes(q)));
-  $("rows").replaceChildren(...list.slice(0, shown).map(j => {
-    const tr = el("tr"), status = el("td", "status");
-    status.append(el("span", "st " + (CLS[j.status] || ""), j.status));
-    tr.append(el("td", "when", day(j.when)), el("td", "company", j.company), el("td", "title", j.title),
-              el("td", "score", j.score === null ? "" : j.score + "/10"), el("td", "site", j.site), status);
-    return tr;
+// One shared tooltip for every chart mark (hover or keyboard focus).
+const tip = $("tip");
+function showTip(e) {
+  const t = e.target.closest("[data-tip]");
+  if (!t) { tip.style.opacity = 0; return; }
+  tip.textContent = t.dataset.tip; tip.style.opacity = 1;
+  const r = t.getBoundingClientRect();
+  const x = e.clientX ?? (r.left + r.width / 2), y = e.clientY ?? r.top;
+  tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, Math.max(8, x - tip.offsetWidth / 2)) + "px";
+  tip.style.top = Math.max(8, y - tip.offsetHeight - 12) + "px";
+}
+document.addEventListener("mousemove", showTip);
+document.addEventListener("focusin", showTip);
+document.addEventListener("focusout", () => tip.style.opacity = 0);
+
+function renderJobs() {
+  const q = $("search").value.toLowerCase(), st = $("statusFilter").value;
+  const min = Number($("minScore").value) || 0;
+  let list = jobs.filter(j =>
+    (!q || [j.company, j.title, j.site_name].join(" ").toLowerCase().includes(q)) &&
+    (!st || j.status === st) && (min === 0 || (j.score ?? -1) >= min));
+  list.sort((a, b) => {
+    let x = a[sortKey], y = b[sortKey];
+    if (sortKey === "score") { x = x ?? -1; y = y ?? -1; } else { x = String(x).toLowerCase(); y = String(y).toLowerCase(); }
+    return (x < y ? -1 : x > y ? 1 : 0) * (sortAsc ? 1 : -1) || b.id - a.id;
+  });
+  document.querySelectorAll("th[data-k]").forEach(th => {
+    th.classList.toggle("sorted", th.dataset.k === sortKey); th.classList.toggle("asc", sortAsc);
+  });
+  $("count").textContent = `${list.length} of ${jobs.length}`;
+  $("empty").style.display = jobs.length ? "none" : "block";
+  $("rows").replaceChildren(...list.map(j => {
+    const score = j.score === null ? el("span", { class: "muted", text: "-" })
+      : el("span", { class: "score " + (j.score >= 8 ? "hi" : j.score >= 6 ? "mid" : "lo") },
+          el("span", { class: "meter" }, el("i", { style: `width:${Math.max(0, Math.min(10, j.score)) * 10}%` })), `${j.score}/10`);
+    const title = j.url ? el("a", { href: j.url, target: "_blank", rel: "noopener noreferrer", text: j.title }) : el("span", { text: j.title });
+    const site = el("td", {}, el("span", { class: "pill portal site " + (j.site || ""), text: j.site_name }),
+                    el("span", { class: "muted", text: j.apply_where ? `applies on ${j.apply_where}` : "" }));
+    return el("tr", {}, el("td", { class: "muted nowrap date" }, (j.date || "").slice(0, 10), el("small", { text: (j.date || "").slice(11) })), el("td", {}, score), el("td", { class: "company" }, avatar(j.company), j.company),
+              el("td", { class: "title" }, title), site, el("td", {}, el("span", { class: "pill " + j.status, text: statusLabel(j.status), title: j.status })));
   }));
-  $("count").textContent = `${list.length} job${list.length === 1 ? "" : "s"}`;
-  $("empty").hidden = list.length > 0;
-  $("empty").textContent = jobs.length ? "No jobs match this search." : "No results yet.";
-  $("more").hidden = list.length <= shown;
 }
 
+// ---------------- Applications on job sites ----------------
+let pa = { apps: [], state: {}, portals: {} }, paSort = "date", paAsc = false;
+function showPortalApps() {
+  const names = Object.entries(pa.portals);
+  for (const id of ["paPortal"]) {
+    const sel = $(id), cur = sel.value;
+    sel.replaceChildren(el("option", { value: "", text: "All sites" }), ...names.map(([k, n]) => el("option", { value: k, text: n })));
+    sel.value = cur;
+  }
+  const statuses = [...new Set(pa.apps.map(a => a.status))].sort();
+  const ss = $("paStatus"), cur = ss.value;
+  ss.replaceChildren(el("option", { value: "", text: "All statuses" }), ...statuses.map(s => el("option", { value: s, text: s })));
+  ss.value = statuses.includes(cur) ? cur : "";
+  const RESULT = { applied_jobs: ["ok", "Synced"], no_applications: ["ok", "No applications"], login_required: ["bad", "Not logged in"],
+                   captcha_or_blocked: ["warn", "Security check"], other_page: ["warn", "Page not found"], error: ["bad", "Error"] };
+  $("sites").replaceChildren(...names.map(([k, n]) => {
+    const st = pa.state[k], count = pa.apps.filter(a => a.portal === k).length;
+    const [cls, label] = st ? (RESULT[st.result] || ["warn", st.result]) : ["muted", "Not synced yet"];
+    const box = el("div", { class: "site " + k, "data-initial": n.charAt(0) },
+                  el("b", {}, n + " ", el("em", { text: `· ${count}` })), el("span", { class: cls, text: label }));
+    if (st) box.append(el("div", { class: "muted", text: st.last_sync }));
+    return box;
+  }));
+  $("navSites").textContent = pa.apps.length || "";
+  renderPortalApps(); renderStats();
+}
+function renderPortalApps() {
+  const q = $("paSearch").value.toLowerCase(), pf = $("paPortal").value, sf = $("paStatus").value;
+  let list = pa.apps.filter(a => (!q || [a.company, a.title, a.status, a.location].join(" ").toLowerCase().includes(q)) &&
+                                 (!pf || a.portal === pf) && (!sf || a.status === sf));
+  list.sort((a, b) => { const x = String(a[paSort]).toLowerCase(), y = String(b[paSort]).toLowerCase();
+                        return (x < y ? -1 : x > y ? 1 : 0) * (paAsc ? 1 : -1) || b.id - a.id; });
+  document.querySelectorAll("th[data-pk]").forEach(th => { th.classList.toggle("sorted", th.dataset.pk === paSort); th.classList.toggle("asc", paAsc); });
+  $("paCount").textContent = `${list.length} of ${pa.apps.length}`;
+  $("paEmpty").style.display = pa.apps.length ? "none" : "block";
+  $("paRows").replaceChildren(...list.map(a => {
+    const title = a.url ? el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", text: a.title }) : el("span", { text: a.title });
+    return el("tr", {}, el("td", { class: "muted nowrap", text: a.date || "-" }),
+              el("td", {}, el("span", { class: "pill portal " + a.portal, text: pa.portals[a.portal] || a.portal })),
+              el("td", { class: "company" }, avatar(a.company), a.company), el("td", {}, title), el("td", { class: "muted", text: a.location }),
+              el("td", {}, el("span", { class: "pill applied", text: a.status })), el("td", { class: "muted nowrap", text: a.synced }));
+  }));
+}
+document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
+  if (paSort === th.dataset.pk) paAsc = !paAsc; else { paSort = th.dataset.pk; paAsc = !["date", "synced"].includes(paSort); }
+  renderPortalApps();
+});
+["paSearch", "paPortal", "paStatus"].forEach(id => $(id).addEventListener("input", renderPortalApps));
+document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
+  if (sortKey === th.dataset.k) sortAsc = !sortAsc; else { sortKey = th.dataset.k; sortAsc = th.dataset.k !== "score" && th.dataset.k !== "date" ? true : false; }
+  renderJobs();
+});
+["search", "statusFilter", "minScore"].forEach(id => $(id).addEventListener("input", renderJobs));
+$("refresh").onclick = () => load();
+
+// ---------------- Data ----------------
 async function load() {
   try {
     const r = await fetch("data.json", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
-    jobs = d.jobs;
-    $("updated").textContent = "View only. Updated " + new Date(d.updated * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-    totals(); statuses(); render();
+    jobs = d.jobs; runs = d.runs; pa = d.portal; MIN_SCORE = d.min_score;
+    document.title = $("heroName").textContent = d.name;
+    if (d.name !== "JobAstra") $("brand").textContent = d.name;
+    document.querySelectorAll(".min-score").forEach(e => e.textContent = MIN_SCORE);
+    $("updated").textContent = "Updated " + new Date(d.updated * 1000).toLocaleTimeString(undefined, { timeStyle: "short" }) + ".";
+    showRuns(); showJobs(); showPortalApps();
   } catch (e) {
     $("updated").textContent = "Couldn't load the latest results. Reload the page to try again.";
   }
 }
-$("search").addEventListener("input", () => { shown = PAGE; render(); });
-$("status").addEventListener("change", () => { shown = PAGE; render(); });
-$("more").addEventListener("click", () => { shown += PAGE; render(); });
-load();
 setInterval(() => { if (!document.hidden) load(); }, 120000);
+
+// Sidebar: highlight the section you're looking at.
+const navLinks = [...document.querySelectorAll("#nav a")];
+const sections = navLinks.map(a => document.querySelector(a.getAttribute("href")));
+function markNav() {
+  let i = 0;
+  if (scrollY < 40) { navLinks.forEach((a, k) => a.classList.toggle("active", k === 0)); return; }
+  sections.forEach((s, k) => { if (s.getBoundingClientRect().top < 140) i = k; });
+  if (innerHeight + scrollY >= document.body.scrollHeight - 4) i = sections.length - 1;
+  navLinks.forEach((a, k) => a.classList.toggle("active", k === i));
+}
+addEventListener("scroll", markNav, { passive: true }); markNav();
+$("today").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+
+// Color theme: Light, Dark or Auto (follows the device's appearance). Saved in this browser.
+function setTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem("jobhunter-theme", t); } catch (e) {}
+  document.querySelectorAll("#themeSwitch button").forEach(b => b.setAttribute("aria-checked", String(b.dataset.theme === t)));
+}
+document.querySelectorAll("#themeSwitch button").forEach(b => b.onclick = () => setTheme(b.dataset.theme));
+setTheme(document.documentElement.dataset.theme || (() => { try { return localStorage.getItem("jobhunter-theme"); } catch (e) {} })() || "system");
+
+load();
 </script>
 </body>
 </html>

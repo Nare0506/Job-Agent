@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# jobastra-share - A view-only page of your job results for a friend, with a password, over HTTPS.
+# jobastra-share - Your dashboard for a friend to look at: view only, with a password, over HTTPS.
 #
 #   bash share/jobastra-share.sh install   set it up (safe to run again; makes a new password)
+#   bash share/jobastra-share.sh update    new version of the page; same link and password
 #   jobastra-share password                make a new password (the old one stops working)
 #   jobastra-share off | on                take the page off the internet, or put it back
 #   jobastra-share status                  is it on?
 #
-# How it works: every 2 minutes export.py copies a few safe columns of applications_log.csv to
+# How it works: every 2 minutes export.py copies the safe parts of the job logs to
 # /var/www/jobastra-share. Caddy, a web server, serves that one folder with a password. No code of
 # the job agent runs behind the page, so it has no controls to reach. The dashboard stays on
 # 127.0.0.1. Nothing in the job-agent folder is changed, so git pull and the schedule are unaffected.
@@ -118,9 +119,30 @@ DONE. Send your friend these three lines:
 DONE
 }
 
-install_all() {
-  local src ip pw
+put_files() {
+  local src
   src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  sudo install -d -m 755 "$LIB"
+  sudo install -d -m 755 -o "$(id -un)" "$WEB"
+  sudo install -m 644 "$src/export.py" "$LIB/export.py"
+  sudo install -m 644 "$src/index.html" "$src/icon.svg" "$WEB/"
+  sudo install -m 755 "${BASH_SOURCE[0]}" /usr/local/bin/jobastra-share
+}
+
+update_page() {
+  [ -f "$CONF" ] || die "the page isn't installed yet. Use install instead of update."
+  put_files
+  sudo systemctl start jobastra-share.service || die "couldn't read your job results (sudo journalctl -u jobastra-share)."
+  grep -q '"portal"' "$WEB/data.json" || die "the new data wasn't written."
+  if systemctl is-active --quiet caddy; then
+    echo "UPDATED. The link, username and password are the same as before."
+  else
+    echo "UPDATED, but the page is off. Turn it on with: jobastra-share on"
+  fi
+}
+
+install_all() {
+  local ip pw
   AGENT_DIR="${AGENT_DIR:-$HOME/job-agent}"
   [ "$(id -u)" -ne 0 ] || die "run this as your normal user, not root."
   [ -f "$AGENT_DIR/main.py" ] || die "there is no job agent in $AGENT_DIR."
@@ -143,11 +165,7 @@ install_all() {
   fi
 
   say "Setting up the page"
-  sudo install -d -m 755 "$LIB"
-  sudo install -d -m 755 -o "$(id -un)" "$WEB"
-  sudo install -m 644 "$src/export.py" "$LIB/export.py"
-  sudo install -m 644 "$src/index.html" "$src/icon.svg" "$WEB/"
-  sudo install -m 755 "${BASH_SOURCE[0]}" /usr/local/bin/jobastra-share
+  put_files
   sudo tee /etc/systemd/system/jobastra-share.service >/dev/null <<UNIT
 [Unit]
 Description=JobAstra: update the view-only results page
@@ -198,6 +216,7 @@ UNIT
 
 case "${1:-}" in
   install) install_all ;;
+  update) update_page ;;
   password)
     [ -f "$CONF" ] || die "the page isn't installed."
     ip=$(public_ip); pw=$(new_password); write_conf "$ip" "$pw"; go_live "$ip" "$pw" ;;
@@ -210,5 +229,5 @@ case "${1:-}" in
     echo "ON. The link and password are the same as before." ;;
   status)
     if systemctl is-active --quiet caddy; then echo "ON"; else echo "OFF"; fi ;;
-  *) echo "usage: jobastra-share install | password | on | off | status" >&2; exit 2 ;;
+  *) echo "usage: jobastra-share install | update | password | on | off | status" >&2; exit 2 ;;
 esac
