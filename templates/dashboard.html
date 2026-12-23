@@ -89,7 +89,7 @@
             background: rgba(129, 140, 248, .1); border: 1px solid rgba(129, 140, 248, .22); }
   .safety b { color: var(--side-title); display: block; margin-bottom: 2px; }
 
-  .content { padding: 24px 32px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-content: start; max-width: 1480px; width: 100%; }
+  .content { padding: 24px 32px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-content: start; width: 100%; }
 
   /* ---------- Hero ---------- */
   .hero { position: relative; overflow: hidden; border-radius: 20px; padding: 26px 28px 24px; color: #fff; background: var(--hero);
@@ -192,7 +192,7 @@
   .stat.g1 { --c: var(--violet); } .stat.g2 { --c: var(--blue); } .stat.g3 { --c: var(--cyan); }
   .stat.g4 { --c: var(--green); } .stat.g5 { --c: var(--pink); } .stat.g6 { --c: var(--orange); }
   .content > .stats .stat { flex-direction: column; align-items: flex-start; gap: 12px; }
-  .card .stats { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .card .stats { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
   .card .stats .stat { box-shadow: none; background: var(--card2); }
 
   /* ---------- Insight charts ---------- */
@@ -346,7 +346,7 @@
   td a.file.cover { --c: var(--violet); }
 
   /* ---------- Job site tiles ---------- */
-  .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+  .sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
   .sites .site { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; padding: 13px 14px;
                  border-radius: 13px; font-size: 12.5px; font-weight: 500; background: var(--card2); border: 1px solid var(--line);
                  border-top: 3px solid var(--sc, var(--slate)); }
@@ -361,6 +361,20 @@
   @media print {
     body { background: #fff; } aside, #run, .filters, .hero .actions { display: none !important; }
     .app { grid-template-columns: 1fr; } .card, .stat { box-shadow: none; break-inside: avoid; }
+  }
+
+  /* ---------- Large screens: the content fills the window ---------- */
+  @media (min-width: 1700px) {
+    td.reason, .hero p, .card-head p { max-width: 90ch; }
+    .al-jobs, .rc-drafts { grid-template-columns: repeat(auto-fit, minmax(620px, 1fr)); }
+  }
+  @media (min-width: 2100px) {
+    .insights { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    /* The run panel and the recruiter emails sit side by side. The live output takes up any spare height. */
+    .content { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .content > * { grid-column: 1 / -1; }
+    .content > #run { grid-column: 1; display: flex; flex-direction: column; } .content > #recruiters { grid-column: 2; }
+    #run .terminal { flex: 1; display: flex; flex-direction: column; } #run .terminal pre { flex: 1 0 auto; }
   }
 
   /* ---------- Small screens ---------- */
