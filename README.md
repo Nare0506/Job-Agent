@@ -106,6 +106,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
 | `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
 | `min_match_score` | the lowest match score that still gets an application on Dice; `0` = apply to every job that passes the title rules. Without it, `tailoring.min_match_score` counts. Entry-level jobs and jobs that pay at most $80,000 a year or $40 an hour are always left out |
+| `minutes_between_applications` | pause between two applications on Dice in unattended runs. If Dice says "Take a short break from applying", its other jobs wait for the next run |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |
 | `easy_apply_only` | `true` = only jobs you apply to on Dice itself |
 | `willing_to_sponsor_only` | `true` = only jobs marked as sponsoring visas (few employers tick it) |
@@ -252,6 +253,7 @@ its log for 30 minutes is ended and started once more; one that takes 5¾ hours 
 If a run is cut off after Submit was approved, that job is marked `APPROVED_UNCONFIRMED` and is not sent again.
 `python scheduler.py same-resume --at 22:30` does one extra run at that time (this computer's clock) for Dice only: it
 sends your master resume, not tailored, to every matching job, and asks the AI nothing but questions on forms.
+If you checked that an unconfirmed application did not go through, `python main.py --not-sent "Company name"` queues it again.
 If you submit a waiting job by hand, tell the agent with `python main.py --applied "Company name"`.
 
 **Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best

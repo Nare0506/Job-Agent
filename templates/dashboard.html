@@ -566,7 +566,7 @@ function el(tag, attrs = {}, ...kids) {
 const pdfPath = p => p.split("/").map(encodeURIComponent).join("/");
 
 // Friendly names for the status codes in applications_log.csv (the codes stay the same in the file).
-const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed",
+const STATUS_LABELS = { SUBMITTED: "Submitted", TAILORED_DRY_RUN: "Tailored, not applied", APPROVED_UNCONFIRMED: "Approved, unconfirmed", NOT_SENT: "Not sent, queued again",
   NOT_SUBMITTED: "Not submitted", SKIPPED_BY_USER: "Skipped by you", SKIPPED_LOW_SCORE: "Low score", LOGIN_REQUIRED: "Login required",
   BLOCKED: "Blocked", ERROR: "Error", SUBMITTED_WITHOUT_APPROVAL: "Submitted without approval", RETRY_BROWSER: "Retry browser",
   JOB_CLOSED: "Job closed" };

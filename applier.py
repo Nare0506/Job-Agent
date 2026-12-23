@@ -181,6 +181,8 @@ About Dice:
   'login_required'. If it sends you to the company's own site, apply there.
 - The form is short, often 2 steps: resume and cover letter (then Next), and a review page with Submit.
   Some jobs add a page of questions.
+- If Dice says "Take a short break from applying", don't try again and don't look for a way around it: finish with
+  status 'not_submitted' and notes starting with 'DICE_BREAK'.
 - Dice may preselect an older resume. Replace it with the resume PDF above and check that its file name shows.
 """
 
@@ -294,6 +296,7 @@ async def _apply(
     """
     Run the browser agent for one job. Returns (status, notes) where status is one of:
     SUBMITTED, NOT_SUBMITTED, LOGIN_REQUIRED, BLOCKED, JOB_CLOSED, ERROR, APPROVED_UNCONFIRMED,
+    DICE_BREAK (Dice limits the pace: not sent, try again on a later run),
     SUBMITTED_WITHOUT_APPROVAL, or RETRY_BROWSER (the browser never opened; try again later).
     form_only: only the Dice script, never the browser agent; FORM_NOT_KNOWN if the script can't do it.
     """
@@ -400,6 +403,8 @@ async def _apply(
     status = outcome.status.upper()
     if outcome.notes.strip().upper().startswith("ALREADY_APPLIED") and status != "SUBMITTED":
         return "ALREADY_APPLIED", outcome.notes
+    if outcome.notes.strip().upper().startswith("DICE_BREAK") and status != "SUBMITTED":
+        return "DICE_BREAK", outcome.notes
     if auto and status == "SUBMITTED" and not state["approval_requested"]:
         # Unattended runs approve every application, so forgetting to ask changes nothing.
         return "SUBMITTED", outcome.notes

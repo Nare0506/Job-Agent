@@ -31,6 +31,7 @@
     "c2c_only": false,
     "c2c_include_unstated": false,
     "min_match_score": 0,
+    "minutes_between_applications": 4,
     "skip_security_clearance": true,
     "skip_local_only": true,
     "easy_apply_only": false,

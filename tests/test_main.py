@@ -518,3 +518,61 @@ def test_auto_run_goes_on_when_the_browser_did_not_open_once(pipeline, sandbox):
     assert [c for c, _ in pipeline.applied] == list("ABCDE")   # one failure is passed over, three in a row are not
     assert {i["job_obj"].company for i in main.load_pending()} == set("ACDE")
     assert [i["job_obj"].company for i in main.load_queue()] == ["F"]
+
+
+def test_auto_run_leaves_dice_alone_when_it_stops_confirming(pipeline, sandbox):
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"] + jobs("Indeed Co")
+    pipeline.results = dict.fromkeys("BCDE", ("APPROVED_UNCONFIRMED", "x"))
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["A", "B", "C", "D", "Indeed Co"]
+    assert [i["job_obj"].company for i in main.load_queue()] == ["E"]
+
+
+@pytest.fixture
+def waits(monkeypatch, sandbox):
+    """The pauses a run makes, without waiting."""
+    path = sandbox / "config.json"
+    path.write_text(path.read_text().replace('"minutes_between_applications": 0', '"minutes_between_applications": 4'))
+    seen, clock = [], [1000.0]
+
+    async def sleep(s):
+        seen.append(round(s))
+        clock[0] += s
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main.time, "time", lambda: clock[0])
+    return seen
+
+
+@pytest.mark.parametrize("mode", [{"auto": True}, {"same_resume": True}])
+def test_dice_applications_keep_their_distance(pipeline, waits, mode):
+    pipeline.jobs = [dice_job(c) for c in "ABC"]
+    assert pipeline.run(**mode) == 0
+    assert waits == [240, 240] and len(pipeline.applied) == 3
+
+
+def test_break_that_dice_asks_for_is_taken(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABCD"] + jobs("Indeed Co")
+    pipeline.results = {"B": ("DICE_BREAK", "x")}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["A", "B", "Indeed Co"]
+    assert "B" not in {r["Company"] for r in log_rows(sandbox)}
+    main.RUN_COUNTS.clear()
+    pipeline.jobs, pipeline.results = [], {}
+    pipeline.run(auto=True)   # the next run sends the others
+    assert [c for c, _ in pipeline.applied][3:] == ["B", "C", "D"] and main.load_queue() == main.load_pending() == []
+
+
+def test_break_ends_the_same_resume_run(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"]
+    pipeline.results = {"B": ("DICE_BREAK", "x")}
+    assert pipeline.run(same_resume=True) == 0
+    assert [i["job_obj"].company for i in main.load_queue()] == ["B", "C"]
+
+
+def test_unconfirmed_job_that_did_not_go_through_is_queued_again(sandbox, monkeypatch):
+    monkeypatch.setattr(main, "full_description", lambda job: "text")
+    main.log_application(dice_job("Quantum"), 7, "APPROVED_UNCONFIRMED", "x")
+    main.log_application(dice_job("Acme"), 7, "SUBMITTED", "x")
+    assert main.mark_not_sent("acme") == 0 and main.mark_not_sent("quantum") == 1 and main.mark_not_sent("quantum") == 0
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("Quantum", None)]

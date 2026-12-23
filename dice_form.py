@@ -34,6 +34,7 @@ DONE = re.compile(r"application (?:has been |was |is )?(?:successfully )?(?:subm
                   r"thank(?:s| you) for (?:applying|your application)|successfully applied", re.I)
 SENT_URL = re.compile(r"/job-applications/[^?#]*/(?:success|submitted|confirmation|complete)\b", re.I)
 ALREADY = re.compile(r"you(?:'ve|’ve| have)? already applied|already applied (?:to|for) this|you applied (?:on|to)\b", re.I)
+BREAK = re.compile(r"take a (?:short )?break from applying", re.I)   # Dice's own limit on the pace
 CLOSED = re.compile(r"no longer (?:accepting|available|active)|job (?:has )?(?:expired|been closed|is closed)|position (?:has been )?filled", re.I)
 SUBMIT = re.compile(r"^\s*submit(?: (?:my |your )?application)?\s*$", re.I)
 NEXT = re.compile(r"^\s*(?:next|continue|save (?:and|&) continue|review)\s*$", re.I)
@@ -89,6 +90,9 @@ class NotRecognised(Exception):
     """Something on the form this script doesn't know. The browser agent takes over."""
 
 
+BREAK_NOTE = 'DICE_BREAK: Dice says "Take a short break from applying", so this application was not sent'
+
+
 class BrowserNotOpened(Exception):
     """Chrome didn't start, so nothing was filled in or sent."""
 
@@ -113,6 +117,10 @@ async def _read(page, script: str):
 
 async def _text(page) -> str:
     return re.sub(r"\s+", " ", await _read(page, "() => (document.querySelector('main') || document.body).innerText || ''"))
+
+
+async def _on_break(page) -> bool:
+    return bool(BREAK.search(await _read(page, "() => document.body.innerText || ''")))
 
 
 async def _button(page, pattern: re.Pattern):
@@ -243,7 +251,9 @@ async def _snapshot(page) -> str:
     parts = await _read(page, """() => { const r = document.querySelector('main') || document.body;
         const t = s => [...r.querySelectorAll(s)].map(e => ((e.innerText || '').trim() || e.getAttribute('aria-label') || e.title
             || '<' + e.tagName.toLowerCase() + ' ' + (e.id || e.dataset.testid || e.className || 'no name') + '>').slice(0, 80));
-        return {headings: t('h1,h2,h3,h4,legend'), buttons: t('button,a,[role=button],[role=menuitem]').slice(0, 40),
+        const said = [...document.querySelectorAll('[role=alert], [role=status], [role=alertdialog], [role=dialog], [aria-invalid=true], [class*=error i], [class*=toast i]')]
+            .map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 200)).filter(Boolean).slice(0, 8);
+        return {messages: said, headings: t('h1,h2,h3,h4,legend'), buttons: t('button,a,[role=button],[role=menuitem]').slice(0, 40),
                 files: [...document.querySelectorAll('input[type=file]')].map(e => e.id + '|' + e.name + '|' + e.accept)}; }""")
     return f"  page: {page.url.split('?')[0]}\n  {parts}\n  fields: {fields}\n"
 
@@ -274,6 +284,8 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path | None, answer:
             text = await _text(page)
             if re.search(r"/login|/signin|/register", page.url):
                 return "LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again (dashboard: Log in to job sites)."
+            if await _on_break(page):
+                return "DICE_BREAK", BREAK_NOTE
             if ALREADY.search(text):
                 return "ALREADY_APPLIED", "ALREADY_APPLIED: Dice says you applied to this job before"
             if CLOSED.search(text):
@@ -337,9 +349,17 @@ async def walk(page, url: str, resume_pdf: Path, cover_pdf: Path | None, answer:
                 try:
                     if DONE.search(await _text(page)) or SENT_URL.search(page.url):
                         return "SUBMITTED", f"Dice confirmed the application ({note})"
+                    if await _on_break(page):   # shown instead of sending it: the form is still there
+                        await _describe(page, "Dice asks for a break from applying")
+                        return "DICE_BREAK", BREAK_NOTE
                 except Exception:   # the page is changing
                     continue
             await _describe(page, "no confirmation after Submit")
+            await page.goto(url, wait_until="domcontentloaded", timeout=120_000)   # only looks: Submit isn't clicked again
+            await _settle(page)
+            if ALREADY.search(await _text(page)):
+                return "SUBMITTED", f"Dice lists the job as applied to ({note})"
+            await _describe(page, "the same form, opened again after Submit")
             return "APPROVED_UNCONFIRMED", "Submit was clicked on Dice, but no confirmation showed up: check it by hand."
         raise NotRecognised(f"more than {MAX_PAGES} pages")
     except Exception as exc:

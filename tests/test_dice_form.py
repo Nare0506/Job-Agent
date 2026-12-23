@@ -182,6 +182,26 @@ def test_trouble_while_closing_does_not_hide_the_result(monkeypatch):
     asyncio.run(dice_form._close(Context()))
 
 
+def test_application_that_dice_lists_afterwards_counts_as_submitted(walk):
+    html = site(RESUME, REVIEW, "", "<p>Hmm</p>").replace("setTimeout(() => go(0), 300);", """
+if (localStorage.sent) document.querySelector('main').innerHTML = "<p>You've already applied to this job</p>"; else setTimeout(() => go(0), 300);
+const step = go; go = n => { step(n); if (n === 3) localStorage.sent = 1; };""")
+    result, _ = walk(html)
+    assert result[0] == "SUBMITTED" and "lists" in result[1]
+
+
+def test_dice_asking_for_a_break_is_not_a_submission(walk):
+    review = REVIEW.replace("go(3)", "document.body.insertAdjacentHTML('beforeend', '<div role=dialog><h2>Take a short break from applying</h2></div>')")
+    result, state = walk(site(RESUME, review, "", DONE))
+    assert result[0] == "DICE_BREAK" and state["sent"] == 1   # Submit was clicked once and not again
+    assert "short break" in dice_form.LOG_FILE.read_text()
+
+
+def test_what_dice_says_after_submit_is_noted(walk):
+    result, _ = walk(site(RESUME, REVIEW, "", "<div role=alert>Daily limit reached</div><button>Submit</button>"))
+    assert result[0] == "APPROVED_UNCONFIRMED" and "Daily limit reached" in dice_form.LOG_FILE.read_text()
+
+
 def test_not_approved_is_not_sent(walk):
     result, state = walk(site(RESUME, REVIEW, "", DONE), approve=False)
     assert result[0] == "NOT_SUBMITTED" and state["sent"] == 0
@@ -190,7 +210,7 @@ def test_not_approved_is_not_sent(walk):
 def test_submit_without_confirmation_is_never_handed_over(walk):
     html = site(RESUME, REVIEW, "", "<p>Hmm</p>")
     result, state = walk(html)
-    assert result[0] == "APPROVED_UNCONFIRMED" and state["sent"] == 1
+    assert result[0] == "APPROVED_UNCONFIRMED" and state["sent"] == 0   # the form was opened again, only to look at it
 
 
 @pytest.mark.parametrize("text,status", [("You've already applied to this job", "ALREADY_APPLIED"),

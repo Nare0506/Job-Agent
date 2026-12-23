@@ -97,7 +97,7 @@ def _row_to_job(row: pd.Series) -> Job | None:
 LAST_STATS: dict = {}
 
 # Statuses that mean "nothing useful happened, try this job again on the next run".
-RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER"}
+RETRYABLE_STATUSES = {"ERROR", "RETRY_BROWSER", "NOT_SENT"}
 
 # How the log's note starts for a job left out whatever its score.
 JUNIOR_NOTE = "Entry-level or low-paid"

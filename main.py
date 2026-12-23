@@ -34,6 +34,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -310,6 +311,28 @@ def full_description(job: Job) -> str:
         return ""
 
 
+def mark_not_sent(company: str) -> int:
+    """You checked on the site that an unconfirmed application did not go through: put the job back in the queue."""
+    rows = [r for r in latest_rows() if r.get("Status") == "APPROVED_UNCONFIRMED"
+            and company.strip().lower() in f"{r['Company']} {r['Title']}".lower()]
+    if not rows:
+        print(f'No unconfirmed application matches "{company}".')
+        return 0
+    queue = load_queue()
+    for r in rows:
+        job = Job(title=r["Title"], company=r["Company"], location="", url=r["URL"], apply_url=r.get("Apply URL") or r["URL"],
+                  description="", site=r.get("Site") or "", date_posted="")
+        job.description = full_description(job)
+        if not job.description:
+            print(f"The text of this job could not be loaded, so it was left as it is: {job.title} @ {job.company}")
+            continue
+        log_application(job, r.get("Match Score") or "", "NOT_SENT", "You checked: it did not go through. Back in the queue.")
+        queue.append({"job_obj": job, "score": None, "reasoning": "", "added": datetime.now().strftime("%Y-%m-%d %H:%M")})
+        print(f"Back in the queue: {job.title} @ {job.company}")
+    save_queue(queue)
+    return len(rows)
+
+
 async def finish_jobs(args: argparse.Namespace, config: dict, profile: dict, tailor: Tailor) -> int:
     items = load_unfinished_by_hand()
     if not items:
@@ -385,6 +408,26 @@ class StopRun(Exception):
         self.code = code
 
 
+def is_dice(job: Job) -> bool:
+    return sites.site_key(job.url, job.site) == "dice"
+
+
+def dice_waits() -> bool:
+    """Dice asked for a break, or stopped confirming: leave its jobs for the next run."""
+    return bool(RUN_COUNTS["_dice_break"]) or RUN_COUNTS["_unconfirmed"] >= MAX_UNCONFIRMED
+
+
+LAST_DICE: list[float] = []   # when this run last sent an application on Dice
+
+
+async def dice_pace(config: dict) -> None:
+    """Dice limits how fast one person can apply, so leave a few minutes between two applications."""
+    minutes = float(config.get("dice", {}).get("minutes_between_applications", 4))
+    if LAST_DICE and (wait := LAST_DICE[-1] + minutes * 60 - time.time()) > 0:
+        print(f"   Waiting {wait / 60:.1f} minutes: Dice limits how fast you can apply.", flush=True)
+        await asyncio.sleep(wait)
+
+
 async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cover_pdf: Path, cover_text: str,
                      args: argparse.Namespace, config: dict, profile: dict) -> bool:
     """Ask (unless --yes), then open the browser and apply. Returns True if a browser session ran."""
@@ -407,6 +450,8 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     # The agent pauses for your terminal approval before Submit (unless --auto).
     provider, model = browser_model(config)
     ai_costs.current_job = f"{job.company} - {job.title}"
+    if args.auto and is_dice(job):
+        await dice_pace(config)
     status, notes = await apply_to_job(
         job, profile, resume_pdf, cover_pdf, cover_text,
         model=model, max_steps=config["applier"].get("max_steps", 90),
@@ -422,6 +467,16 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         fallback_models=browser_models(config)[1:] if provider == "gemini" else None,
     )
     print(f"   Result: {status} - {notes}")
+    if is_dice(job) and status in SUBMITTED_STATUSES:
+        LAST_DICE.append(time.time())
+    if status == "DICE_BREAK":
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
+        RUN_COUNTS["_dice_break"] = 1
+        if not args.auto:
+            raise StopRun("Dice asks you to take a short break from applying. Nothing was sent. The job is saved and is "
+                          "tried again first on the next run; wait a few hours before you start one.", code=2)
+        print("   Its other jobs wait for the next run.")
+        return False
     if status == "ERROR" and quota_used_up(notes):
         # The free AI quota ran out mid-application: nothing was submitted, so try this job again next run.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
@@ -445,6 +500,10 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
     RUN_COUNTS["_not_opened"] = 0
+    if is_dice(job):
+        RUN_COUNTS["_unconfirmed"] = RUN_COUNTS["_unconfirmed"] + 1 if status == "APPROVED_UNCONFIRMED" else 0
+        if args.auto and RUN_COUNTS["_unconfirmed"] == MAX_UNCONFIRMED:
+            print(f"   Dice did not confirm {MAX_UNCONFIRMED} applications in a row. Its other jobs wait for the next run.")
     if status == "ERROR" and error_count(job) == 0:
         # A crash or a run out of steps, before Submit was approved: worth one more try.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
@@ -578,10 +637,16 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
             status, notes = "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {why}"
         else:
             ai_costs.current_job = f"{job.company} - {job.title}"
+            await dice_pace(config)
             status, notes = await apply_to_job(
                 job, profile, resume_pdf, None, "", master_resume=config["_master_resume"], auto=True,
                 answer_backend=config["_backend"], headless=bool(config["applier"].get("headless", False)), form_only=True)
             print(f"   Result: {status} - {notes}", flush=True)
+            if status in SUBMITTED_STATUSES:
+                LAST_DICE.append(time.time())
+            if status == "DICE_BREAK":
+                raise StopRun("Dice asks you to take a short break from applying. The jobs that are left stay in the "
+                              "queue for the next run.", code=0)
             not_opened = not_opened + 1 if status == RETRY_BROWSER else 0
             if status == RETRY_BROWSER and not_opened < MAX_NOT_OPENED:   # it stays in the queue
                 left += 1
@@ -651,6 +716,8 @@ async def run(args: argparse.Namespace) -> int:
                 if applied >= max_apps:
                     break
                 job = item["job_obj"]
+                if is_dice(job) and dice_waits():
+                    continue
                 print(f"\n[retry] {job.title} @ {job.company} ({job.location})")
                 print(f"   Match score: {item['score']}/10 (from {item['added']})")
                 print(f"   Resume:       {item['resume_pdf']}\n   Cover letter: {item['cover_pdf']}")
@@ -713,6 +780,8 @@ async def run(args: argparse.Namespace) -> int:
                     print(f"\nThis run has taken {hours:g} hours, so it stops here.")
                     break
                 job = item["job_obj"]
+                if is_dice(job) and dice_waits():
+                    continue   # stays in the queue
                 print(f"\n[{n}/{len(ready)}] {job.title} @ {job.company} ({job.location})\n"
                       f"   Match score: {item['score']}/10 - {item['reasoning']}")
                 try:
@@ -788,7 +857,8 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
               f"{row['Errors']} errors, {row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled "
               "earlier were skipped).")
         return row
-    print(f"\nThis run: {row['Submitted']} submitted, {row['Needs You']} need you, {row['Errors']} errors, "
+    unsure = f" ({c['APPROVED_UNCONFIRMED']} of them not confirmed)" if c["APPROVED_UNCONFIRMED"] else ""
+    print(f"\nThis run: {row['Submitted']} submitted{unsure}, {row['Needs You']} need you, {row['Errors']} errors, "
           f"{row['New Jobs']} new jobs ({row['Duplicates Skipped']} already handled earlier were skipped).")
     return row
 
@@ -891,6 +961,8 @@ def main() -> None:
     parser.add_argument("--same-resume", action="store_true",
                         help="One unattended run for Dice only that sends your master resume, not tailored, to every "
                              "matching job (submits without asking)")
+    parser.add_argument("--not-sent", metavar="COMPANY", nargs="+",
+                        help="You checked that these unconfirmed applications did not go through: queue them again, then exit")
     parser.add_argument("--applied", metavar="COMPANY",
                         help="Note that you submitted a waiting job by hand, so that it isn't sent again, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -907,6 +979,10 @@ def main() -> None:
         return
     if args.applied:
         raise SystemExit(0 if mark_applied(args.applied) else 1)
+    if args.not_sent:
+        for company in args.not_sent:
+            mark_not_sent(company)
+        return
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
