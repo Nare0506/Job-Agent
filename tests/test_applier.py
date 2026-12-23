@@ -261,7 +261,7 @@ def dice_script(monkeypatch):
     monkeypatch.setattr(applier.dice_form, "form_url", lambda job: "https://www.dice.com/job-applications/x/wizard")
 
     def setup(then, ask=True):
-        async def fake(job, resume, cover, answer, approve, *rest):
+        async def fake(job, resume, cover, answer, approve, *rest, **kw):
             if ask:
                 approve("summary")
             if isinstance(then, BaseException):
@@ -277,6 +277,24 @@ def test_approved_dice_form_is_never_handed_to_the_agent(run_apply, dice_script,
     dice_script(then)
     status, _ = run_apply(fake_agent(outcome("submitted"), approve=True), auto=auto)
     assert status == "APPROVED_UNCONFIRMED" and FakeBrowser.instances == []
+
+
+@pytest.mark.parametrize("failures,status", [(1, "SUBMITTED"), (2, "RETRY_BROWSER")])
+def test_browser_that_does_not_open_is_tried_once_more(run_apply, monkeypatch, failures, status):
+    monkeypatch.setattr(applier.dice_form, "form_url", lambda job: "https://www.dice.com/job-applications/x/wizard")
+    monkeypatch.setattr(applier, "REOPEN_SECONDS", 0)
+    closed, tries = [], []
+
+    async def fake(*args, **kw):
+        tries.append(1)
+        if len(tries) <= failures:
+            raise applier.dice_form.BrowserNotOpened("Timeout 180000ms exceeded.")
+        return "SUBMITTED", "ok"
+
+    monkeypatch.setattr(applier.dice_form, "apply_on_dice", fake)
+    monkeypatch.setattr(applier, "close_profile_browser", lambda: closed.append(1))
+    assert run_apply(fake_agent(outcome("submitted")), auto=True, form_only=True)[0] == status
+    assert len(tries) == 2 and len(closed) == failures and FakeBrowser.instances == []
 
 
 def test_dice_form_that_stops_before_submit_goes_to_the_agent(run_apply, dice_script):

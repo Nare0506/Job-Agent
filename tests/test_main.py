@@ -503,9 +503,18 @@ def test_same_resume_run_sends_the_master_resume_to_dice_only_without_ai(pipelin
                                                                       "Cheap": "SKIPPED_LOW_SCORE"}
 
 
-@pytest.mark.parametrize("status,tried", [("APPROVED_UNCONFIRMED", 3), ("LOGIN_REQUIRED", 1), ("RETRY_BROWSER", 1), ("BLOCKED", 5)])
+@pytest.mark.parametrize("status,tried", [("APPROVED_UNCONFIRMED", 3), ("LOGIN_REQUIRED", 1), ("RETRY_BROWSER", 3), ("BLOCKED", 5)])
 def test_same_resume_run_stops_when_something_is_wrong(pipeline, status, tried):
     pipeline.jobs = [dice_job(c) for c in "ABCDE"]
     pipeline.results = dict.fromkeys("ABCDE", (status, "x"))
     pipeline.run(same_resume=True)
     assert len(pipeline.applied) == tried
+
+
+def test_auto_run_goes_on_when_the_browser_did_not_open_once(pipeline, sandbox):
+    pipeline.jobs = [dice_job(c) for c in "ABCDEF"]
+    pipeline.results = {c: ("RETRY_BROWSER", "slow") for c in "ACDE"}
+    assert pipeline.run(auto=True) == 2
+    assert [c for c, _ in pipeline.applied] == list("ABCDE")   # one failure is passed over, three in a row are not
+    assert {i["job_obj"].company for i in main.load_pending()} == set("ACDE")
+    assert [i["job_obj"].company for i in main.load_queue()] == ["F"]

@@ -29,6 +29,7 @@ approval on record, the run is logged as SUBMITTED_WITHOUT_APPROVAL so you notic
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -41,7 +42,7 @@ from pydantic import BaseModel
 
 from answers import AnswerDesk, email_configured, fetch_verification_code
 import dice_form
-from browser_profile import browser_executable, free_profile, profile_dir, profile_in_use
+from browser_profile import browser_executable, close_profile_browser, free_profile, profile_dir, profile_in_use
 from gemini_browser import PatientChatGoogle
 from scraper import Job
 from terminal import ask
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 # The browser couldn't be opened, so nothing was filled in or sent. main.py keeps the job (and
 # its PDFs) and tries it again first thing on the next run, instead of counting it as done.
 RETRY_BROWSER = "RETRY_BROWSER"
+REOPEN_SECONDS = 30
 
 # Jobs whose Submit was approved but that have no result yet. If a run is killed in between, the job is still
 # here on the next run and is not applied to a second time.
@@ -316,12 +318,24 @@ async def _apply(
             if state["approved"]:
                 _mark_started(job, True)
             return state["approved"]
+        fill = lambda: dice_form.apply_on_dice(job, resume_pdf, cover_letter_pdf, desk.answer, approve,
+                                               profile_dir(), browser_executable(), headless, light=auto)
         try:
-            done = await dice_form.apply_on_dice(job, resume_pdf, cover_letter_pdf, desk.answer, approve,
-                                                 profile_dir(), browser_executable(), headless)
+            try:
+                done = await fill()
+            except dice_form.BrowserNotOpened as exc:
+                logger.warning("The browser did not open (%s). Trying once more.", exc)
+                close_profile_browser()   # what is left of it would hold the profile and the memory
+                await asyncio.sleep(REOPEN_SECONDS)
+                done = await fill()
+        except dice_form.BrowserNotOpened as exc:
+            close_profile_browser()
+            return RETRY_BROWSER, f"Could not open the browser, so nothing was sent. ({exc})"
         except Exception as exc:   # the browser didn't open or close: the agent below reports that properly
             logger.warning("Dice form: %s", str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__)
             done = None
+        if profile_in_use():   # it didn't close by itself
+            close_profile_browser()
         if done:
             return done
         if state["approval_requested"]:   # never let the agent send what may already be sent

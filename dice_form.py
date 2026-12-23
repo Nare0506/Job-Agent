@@ -48,7 +48,8 @@ UPLOAD_COVER = re.compile(r"(?:upload|add|attach|replace).{0,12}cover letter", r
 MAX_PAGES = 14
 WAIT_MS = 60_000        # the free server is slow, so waits are long
 READ_SECONDS = 90
-CLOSE_SECONDS = 30
+CLOSE_SECONDS = 60
+OPEN_MS = 300_000        # a small server that is out of memory or CPU credits can need minutes to open Chrome
 CONFIRM_SECONDS = 90
 
 # Every question on the page with its label. Each field gets a data-ja number so it can be found again.
@@ -86,6 +87,10 @@ _FIELDS_JS = r"""() => {
 
 class NotRecognised(Exception):
     """Something on the form this script doesn't know. The browser agent takes over."""
+
+
+class BrowserNotOpened(Exception):
+    """Chrome didn't start, so nothing was filled in or sent."""
 
 
 def form_url(job: Job) -> str:
@@ -375,8 +380,9 @@ async def _changed(page, before: str) -> bool:
 
 
 async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path | None, answer, approve, profile: Path, executable: str,
-                        headless: bool) -> tuple[str, str] | None:
-    """Open the saved browser profile and walk through the job's Dice form."""
+                        headless: bool, light: bool = False) -> tuple[str, str] | None:
+    """Open the saved browser profile and walk through the job's Dice form. light: don't load pictures, for runs
+    that nobody watches (a small server needs much less memory and time then)."""
     url = form_url(job)
     if not url:
         return None
@@ -385,10 +391,14 @@ async def apply_on_dice(job: Job, resume_pdf: Path, cover_pdf: Path | None, answ
     print("   Filling in Dice's form (no AI requests except for new questions)", flush=True)
     result = None
     async with async_playwright() as p:
-        context = await p.chromium.launch_persistent_context(
-            str(profile), executable_path=executable, headless=headless, no_viewport=True,
-            args=["--no-first-run", "--no-default-browser-check",
-                  *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])])
+        try:
+            context = await p.chromium.launch_persistent_context(
+                str(profile), executable_path=executable, headless=headless, no_viewport=True, timeout=OPEN_MS,
+                args=["--no-first-run", "--no-default-browser-check",
+                      *(["--blink-settings=imagesEnabled=false"] if light else []),
+                      *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])])
+        except Exception as exc:
+            raise BrowserNotOpened(str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__) from exc
         try:
             page = context.pages[0] if context.pages else await context.new_page()
             result = await walk(page, url, resume_pdf, cover_pdf, answer, approve)

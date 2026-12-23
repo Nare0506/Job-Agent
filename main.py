@@ -439,8 +439,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
                          config["_full_print"])
         log_application(job, score, status, f"{pdf_note} | Nothing was sent. Will try again on the next run. {notes}")
+        RUN_COUNTS["_not_opened"] += 1
+        if args.auto and RUN_COUNTS["_not_opened"] < MAX_NOT_OPENED:   # a slow server can manage the next one
+            return False
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
+    RUN_COUNTS["_not_opened"] = 0
     if status == "ERROR" and error_count(job) == 0:
         # A crash or a run out of steps, before Submit was approved: worth one more try.
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text,
@@ -532,6 +536,7 @@ async def tailor_and_apply(job: Job, score: int, reasoning: str, tailor: Tailor,
     return await apply_step(job, score, reasoning, resume_pdf, cover_pdf, tailored.cover_letter, args, config, profile)
 
 
+MAX_NOT_OPENED = 3    # in a row: then the browser won't open for the other jobs either
 MAX_UNCONFIRMED = 3   # in a row: then something is wrong with Submit, and the other jobs are better kept
 
 
@@ -560,7 +565,7 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
     save_queue(queue)
 
     todo = [i for i in queue if on_dice(i["job_obj"])]
-    most, applied, unconfirmed, left = args.max_apps or 100, 0, 0, 0
+    most, applied, unconfirmed, not_opened, left = args.max_apps or 100, 0, 0, 0, 0
     print(f"{len(todo)} Dice job(s) to apply to.")
     for n, item in enumerate(todo, 1):
         job = item["job_obj"]
@@ -577,6 +582,10 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
                 job, profile, resume_pdf, None, "", master_resume=config["_master_resume"], auto=True,
                 answer_backend=config["_backend"], headless=bool(config["applier"].get("headless", False)), form_only=True)
             print(f"   Result: {status} - {notes}", flush=True)
+            not_opened = not_opened + 1 if status == RETRY_BROWSER else 0
+            if status == RETRY_BROWSER and not_opened < MAX_NOT_OPENED:   # it stays in the queue
+                left += 1
+                continue
             if status in {"LOGIN_REQUIRED", RETRY_BROWSER}:   # the same would happen to every other job
                 raise StopRun(f"{notes}\nThe jobs that are left stay in the queue.", code=2)
             if status == "FORM_NOT_KNOWN":
@@ -592,7 +601,7 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
         if unconfirmed >= MAX_UNCONFIRMED:
             raise StopRun(f"Dice did not confirm {unconfirmed} applications in a row, so this run stops. See "
                           "logs/dice_form.log. The jobs that are left stay in the queue.", code=2)
-    print(f"\nDone. {left} form(s) need the browser agent and wait for the next normal run.")
+    print(f"\nDone. {left} job(s) could not be done by the form script and wait for the next normal run.")
     return 0
 
 
