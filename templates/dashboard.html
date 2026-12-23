@@ -461,11 +461,10 @@
       <div class="ico">🌐</div>
       <div class="grow"><h3>Applications on your job sites</h3>
         <p>Everything the agent sent, and what Sync finds in your account, on LinkedIn, Indeed, Dice, Monster and ZipRecruiter. Log in to Dice once (you type your password into the site yourself),
-          then Sync, which reads Dice unless you pick another site. Sync only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
+          then Sync. It opens only Dice, and only reads your applied jobs pages; it never applies, withdraws or messages anyone. Progress shows in the run panel above.</p></div>
       <div class="row op">
         <button id="portalLogin">🔑 Log in to Dice</button>
-        <select id="syncPortal"><option value="">Dice only</option></select>
-        <button class="primary" id="portalSync">⟳ Sync now</button>
+        <button class="primary" id="portalSync">⟳ Sync Dice</button>
       </div>
     </div>
     <div class="sites" id="sites"></div>
@@ -483,7 +482,7 @@
         </tr></thead>
         <tbody id="paRows"></tbody>
       </table>
-      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to Dice", sign in, quit that window, then click "Sync now".</p>
+      <p class="empty" id="paEmpty" style="display:none">Nothing synced yet. Click "Log in to Dice", sign in, quit that window, then click "Sync Dice".</p>
     </div>
   </section>
 
@@ -761,9 +760,9 @@ let pa = { apps: [], state: {}, portals: {} }, paSort = "date", paAsc = false;
 async function loadPortalApps() {
   pa = await (await fetch("/api/portal-apps")).json();
   const names = Object.entries(pa.portals);
-  for (const id of ["syncPortal", "paPortal"]) {
+  for (const id of ["paPortal"]) {
     const sel = $(id), cur = sel.value;
-    sel.replaceChildren(el("option", { value: "", text: id === "syncPortal" ? "Dice only" : "All sites" }), ...names.filter(([k]) => id !== "syncPortal" || k !== "dice").map(([k, n]) => el("option", { value: k, text: n })));
+    sel.replaceChildren(el("option", { value: "", text: "All sites" }), ...names.map(([k, n]) => el("option", { value: k, text: n })));
     sel.value = cur;
   }
   const statuses = [...new Set(pa.apps.map(a => a.status))].sort();
@@ -807,9 +806,7 @@ document.querySelectorAll("th[data-pk]").forEach(th => th.onclick = () => {
 });
 ["paSearch", "paPortal", "paStatus"].forEach(id => $(id).addEventListener("input", renderPortalApps));
 async function startPortal(action) {
-  const site = $("syncPortal").value;
-  if (action === "sync" && site && !confirm(`${pa.portals[site]} may restrict accounts that are read by a program. Sync it anyway?`)) return;
-  const r = await post("/api/portals/" + action, { portal: action === "sync" ? $("syncPortal").value : "" });
+  const r = await post("/api/portals/" + action, {});
   if (r.ok) { offset = 0; $("out").textContent = ""; $("out").scrollIntoView({ behavior: "smooth", block: "center" }); poll(); }
 }
 $("portalLogin").onclick = () => startPortal("login");

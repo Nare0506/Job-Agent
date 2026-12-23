@@ -434,8 +434,8 @@ def is_dice(job: Job) -> bool:
 
 
 def dice_waits() -> bool:
-    """Dice asked for a break, or stopped confirming: leave its jobs for the next run."""
-    return bool(RUN_COUNTS["_dice_break"]) or RUN_COUNTS["_unconfirmed"] >= MAX_UNCONFIRMED
+    """Dice asked for a break or a login, or stopped confirming: leave its jobs for the next run."""
+    return bool(RUN_COUNTS["_dice_break"] or RUN_COUNTS["_dice_signed_out"]) or RUN_COUNTS["_unconfirmed"] >= MAX_UNCONFIRMED
 
 
 LAST_DICE: list[float] = []   # when this run last sent an application on Dice
@@ -536,6 +536,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
     if status == "FORM_NOT_KNOWN":
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"], needs_agent=True)
         print("   The browser agent tries this one after the other Dice jobs.")
+        return False
+    if args.auto and is_dice(job) and status == "LOGIN_REQUIRED" and notes.startswith("Dice asks you to log in"):
+        # The same would happen to every other Dice job, so they all wait until you have signed in.
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
+        RUN_COUNTS["_dice_signed_out"] = 1
+        print("   Dice signed the agent out. Its jobs wait for the next run.")
         return False
     if status == "DICE_BREAK":
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
@@ -986,7 +992,9 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
 def left_out_lines() -> list[str]:
     """What this run did not apply to, and why, for the email."""
     c = RUN_COUNTS
-    lines = [f"{c[k]} can only be sent inside {k.removeprefix('_only_on_')}, which doesn't allow bots"
+    lines = ["DICE SIGNED YOU OUT, so nothing more was sent there. Click \"Log in to Dice\" in the dashboard; the jobs are saved."] \
+        if c["_dice_signed_out"] else []
+    lines += [f"{c[k]} can only be sent inside {k.removeprefix('_only_on_')}, which doesn't allow bots"
              for k in sorted(c) if k.startswith("_only_on_") and c[k]]
     if c["_junior"]:
         lines.append(f"{c['_junior']} entry-level or low-paid")

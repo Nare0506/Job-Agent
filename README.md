@@ -359,10 +359,10 @@ JobAstra can show every application you've submitted on those five sites, in one
 **1. Log in once.**
 
 ```bash
-python portals.py login        # or click "Log in to job sites" in the dashboard
+python portals.py login        # or click "Log in to Dice" in the dashboard
 ```
 
-A Chrome window opens with Dice's sign-in page (`--portal linkedin` opens another site's). It's a separate Chrome
+A Chrome window opens with Dice's sign-in page. It's a separate Chrome
 profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
 to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
 never sees or stores your passwords; the sites only leave their usual login cookies in that
@@ -374,12 +374,12 @@ running and still holding the profile.
 
 ```bash
 python portals.py sync                     # or click "Sync now" in the dashboard
-python portals.py sync --portal linkedin   # one site only
+python portals.py check                    # is Dice still signed in? (no AI request)
 python portals.py list                     # print what's been synced
 ```
 
-Sync reads **Dice only** unless you name another site, because LinkedIn, Indeed and Monster prohibit bots and can restrict
-your account; the dashboard asks before it opens one of the others. A Chrome window opens on the same profile and visits
+Login and sync open **Dice only**: the other sites can lock an account that a program or a server signs in to. If Dice
+signs the agent out, a run keeps its Dice jobs for the next run and the email says so. A Chrome window opens on the same profile and visits
 the applied jobs page. Claude
 reads the page text and returns company, title, location, date applied, status and link,
 saved to `portal_applications.csv`. Each row must appear in the page text (made-up rows are

@@ -714,3 +714,13 @@ def test_email_says_what_was_left_out_and_why(pipeline, sandbox):
     assert "1 entry-level or low-paid" in lines and "1 below your match score" in lines
     row = main.record_run(args(auto=True), main.datetime.now(), "ok")
     assert (row["Tailored"], row["Submitted"]) == (1, 1)
+
+
+def test_dice_jobs_wait_when_dice_signed_the_agent_out(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"] + jobs("Site")
+    pipeline.results = {"A": ("LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again")}
+    assert pipeline.run(auto=True) == 0
+    assert [c for c, _ in pipeline.applied] == ["A", "Site"]
+    assert [i["job_obj"].company for i in main.load_pending()] == ["A"] and len(main.load_queue()) == 2
+    assert main.left_out_lines()[0].startswith("DICE SIGNED YOU OUT")
+    assert {r["Company"] for r in log_rows(sandbox)} == {"Site"}

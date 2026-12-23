@@ -4,7 +4,7 @@ ZipRecruiter, in one list.
 
     python portals.py login                     # once: log in to Dice by hand
     python portals.py sync                      # read your "Applied jobs" page on Dice
-    python portals.py sync --portal linkedin    # just one site (repeat --portal for more)
+    python portals.py check                     # is the saved profile still signed in to Dice?
     python portals.py list                      # print what's been synced
 
 How it works
@@ -63,10 +63,13 @@ APPS_PATH = BASE_DIR / "portal_applications.csv"
 STATE_PATH = BASE_DIR / "portal_sync_state.json"
 FIELDS = ["Portal", "Company", "Title", "Location", "Date Applied", "Status", "URL", "First Seen", "Last Synced"]
 
-# Read (and opened for login) when no site is named. The others prohibit bots, so they are opened only when you name them.
+# The only sites that login and sync open. The others can lock an account that a program or a server signs in to
+# (LinkedIn answered a sync with a security check).
 DEFAULT_SITES = ("dice",)
 
 LOGIN_MARKER = "LOG IN TO YOUR JOB SITES"
+
+DICE_JOBS_URL = "https://www.dice.com/my-jobs"
 
 # Each site: where to log in, and the steps that reach its applied-jobs list.
 #   {"goto": url}            open a page
@@ -86,8 +89,8 @@ PORTALS: dict[str, dict] = {
     "dice": {
         "name": "Dice",
         "login_url": "https://www.dice.com/dashboard/login",
-        # Dice's help: My Jobs (top bar) -> Applied Jobs. The page has no fixed address.
-        "steps": [{"goto": "https://www.dice.com/"}, {"click": ["My Jobs"]}, {"click": ["Applied Jobs", "Applied"]}],
+        # Signed out, this address goes to the login page. It opens on Saved Jobs.
+        "steps": [{"goto": DICE_JOBS_URL}, {"click": ["Applied Jobs", "Applied"]}],
     },
     "monster": {
         "name": "Monster",
@@ -349,6 +352,8 @@ def sync_portal(context, reader: Reader, key: str, site: dict, max_pages: int) -
 
         found: list[PortalApplication] = []
         result, note, last_text = "other_page", "", None
+        if SIGNED_OUT.search(page.url):
+            return "login_required", [], "The site asks you to log in"
         for page_no in range(1, max_pages + 1):
             _scroll_to_bottom(page)
             text, links = _page_contents(page)
@@ -373,15 +378,66 @@ def sync_portal(context, reader: Reader, key: str, site: dict, max_pages: int) -
         page.close()
 
 
+def _open_browser(p, headless: bool):
+    """The saved profile in a browser that Playwright drives."""
+    return p.chromium.launch_persistent_context(
+        str(profile_dir()),
+        executable_path=browser_executable(),
+        headless=headless,
+        no_viewport=True,
+        args=["--no-first-run", "--no-default-browser-check",
+              *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])],
+    )
+
+
+SIGNED_OUT = re.compile(r"/login|/signin|/register", re.IGNORECASE)
+
+
+def refused(portals: list[str]) -> str:
+    """Why these sites can't be opened from here, or ""."""
+    names = [PORTALS[p]["name"] for p in portals if p in PORTALS and p not in DEFAULT_SITES]
+    return (f"Not opened: {', '.join(names)}. These sites can lock an account that a program or a server signs in to. "
+            "Use them from your own computer or phone.") if names else ""
+
+
+def run_check() -> int:
+    """Is the saved profile signed in to Dice? Opens one page, changes nothing and needs no AI request."""
+    if profile_in_use():
+        print("Can't check now: the browser profile is in use (a run or the login window). Try again when it has ended.")
+        return 2
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        context = _open_browser(p, load_settings()["headless"])
+        try:
+            page = context.new_page()
+            page.goto(DICE_JOBS_URL, wait_until="domcontentloaded", timeout=120_000)
+            _pause(8, 9)   # a signed-out page can also move to the login page a little later
+            url = page.url
+        finally:
+            context.close()
+    if SIGNED_OUT.search(url):
+        print("Dice: SIGNED OUT. Sign in again with \"Log in to Dice\" in the dashboard.")
+        return 1
+    if url.startswith(DICE_JOBS_URL):
+        print("Dice: signed in")
+        return 0
+    print(f"Dice: can't tell. It opened {url.split('?')[0]}")
+    return 2
+
+
 def default_sites(settings: dict) -> list[str]:
     return [p for p in settings["enabled"] if p in DEFAULT_SITES]
 
 
 def run_sync(portals: list[str], max_pages: int | None = None) -> int:
     settings = load_settings()
+    if why := refused(portals):
+        print(why)
+        return 2
     portals = portals or default_sites(settings)
     if not portals:
-        print("No site to sync: name one with --portal.")
+        print("No site to sync.")
         return 2
     unknown = [p for p in portals if p not in settings["sites"]]
     if unknown:
@@ -407,14 +463,7 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
     print(f"Syncing {', '.join(settings['sites'][p]['name'] for p in portals)} (read-only, up to {pages} page(s) each)", flush=True)
     total_new = 0
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            str(profile_dir()),
-            executable_path=browser_executable(),
-            headless=settings["headless"],
-            no_viewport=True,
-            args=["--no-first-run", "--no-default-browser-check",
-                  *(["--disable-dev-shm-usage", "--disable-gpu"] if sys.platform.startswith("linux") else [])],
-        )
+        context = _open_browser(p, settings["headless"])
         try:
             for i, key in enumerate(portals):
                 site = settings["sites"][key]
@@ -434,7 +483,7 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
                 messages = {
                     "applied_jobs": f"{len(apps)} application(s) found, {new} new, {updated} status change(s).",
                     "no_applications": "No applications listed on this site.",
-                    "login_required": "Not logged in. Run the login step and sign in to this site.",
+                    "login_required": "Signed out. Sign in again with \"Log in to Dice\" in the dashboard.",
                     "captcha_or_blocked": "The site showed a security check. Open it in the login window, pass the check, then sync again.",
                     "other_page": "Couldn't find the applied jobs page. Its address may have changed (see portals.py, 'Site settings').",
                     "error": f"Error: {note}",
@@ -470,6 +519,9 @@ def browser_failure(code: int, errors) -> str:
 
 def run_login(portals: list[str]) -> int:
     settings = load_settings()
+    if why := refused(portals):
+        print(why)
+        return 2
     portals = portals or default_sites(settings)
     if profile_in_use():
         print("The saved browser profile is already open. Use that window to log in, or close it and try again.")
@@ -554,6 +606,7 @@ def main() -> None:
         sp.add_argument("--portal", action="append", default=[], choices=list(PORTALS), help="Only this site (repeatable)")
     sub.choices["sync"].add_argument("--max-pages", type=int, default=0, help="Pages to read per site")
     sub.choices["sync"].add_argument("-v", "--verbose", action="store_true")
+    sub.add_parser("check", help="Is the saved profile signed in to Dice? (no AI request)")
     sub.add_parser("list", help="Print the synced applications")
     args = parser.parse_args()
 
@@ -565,6 +618,8 @@ def main() -> None:
             code = run_login(args.portal)
         elif args.command == "sync":
             code = run_sync(args.portal, args.max_pages or None)
+        elif args.command == "check":
+            code = run_check()
         else:
             code = print_list()
     except KeyboardInterrupt:
