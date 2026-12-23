@@ -28,6 +28,7 @@ import ai_costs  # noqa: E402
 import applier  # noqa: E402
 import answers  # noqa: E402
 import browser_profile  # noqa: E402
+import dice_applied  # noqa: E402
 import dashboard  # noqa: E402
 import main  # noqa: E402
 import portals  # noqa: E402
@@ -82,6 +83,8 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(answers, "SAVED_PATH", tmp_path / "saved_answers.json")
     monkeypatch.setattr(answers, "ANSWERS_LOG", tmp_path / "answers_log.csv")
     monkeypatch.setattr(sites, "PORTAL_STATE_PATH", tmp_path / "portal_sync_state.json")
+    monkeypatch.setattr(dice_applied, "LOG_PATH", tmp_path / "applications_log.csv")
+    monkeypatch.setattr(dice_applied, "PAGE_LOG", tmp_path / "logs" / "dice_applied.log")
     monkeypatch.setattr(portals, "APPS_PATH", tmp_path / "portal_applications.csv")
     monkeypatch.setattr(portals, "STATE_PATH", tmp_path / "portal_sync_state.json")
     monkeypatch.setattr(dashboard, "OUTPUT_DIR", tmp_path / "output")

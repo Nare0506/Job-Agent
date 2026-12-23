@@ -52,6 +52,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
+import dice_applied
 from pydantic import BaseModel, Field
 
 from browser_profile import BASE_DIR, browser_executable, close_profile_browser, profile_dir, profile_in_use
@@ -144,6 +145,8 @@ def _norm(text: str) -> str:
 
 
 def _key(row: dict) -> str:
+    if not row["Company"]:   # Dice's list doesn't always give it: two jobs can share a title
+        return f"{row['Portal']}|{row['URL']}"
     return f"{row['Portal']}|{_norm(row['Company'])}|{_norm(row['Title'])}"
 
 
@@ -430,6 +433,26 @@ def default_sites(settings: dict) -> list[str]:
     return [p for p in settings["enabled"] if p in DEFAULT_SITES]
 
 
+def sync_dice(context) -> tuple[str, list[PortalApplication], str]:
+    """Dice's own list, read without AI. Jobs that waited for a confirmation and are on it become SUBMITTED in the log."""
+    page = context.new_page()
+    try:
+        log = dice_applied.logged_jobs()
+        result, jobs, note = dice_applied.read(page, log)
+    finally:
+        page.close()
+    apps = []
+    for job in jobs:
+        known = log.get(job["id"]) or {}
+        apps.append(PortalApplication(company=known.get("Company", ""), title=known.get("Title") or job["title"] or "(no title shown)",
+                                      location="", date_applied=(known.get("Date") or "")[:10] if known.get("Status") in
+                                      {"SUBMITTED", "APPROVED_UNCONFIRMED"} else "", status="Applied",
+                                      url=f"https://www.dice.com/job-detail/{job['id']}"))
+    for name in dice_applied.confirm_unconfirmed({j["id"] for j in jobs}):
+        print(f"   Confirmed by Dice: {name}", flush=True)
+    return result, apps, note
+
+
 def run_sync(portals: list[str], max_pages: int | None = None) -> int:
     settings = load_settings()
     if why := refused(portals):
@@ -454,13 +477,15 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
         full_config = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8"))
     except Exception:
         full_config = {}
+    reader = None
     try:
-        reader = Reader(settings["model"], backend=make_backend(full_config, claude_model=settings["model"]))
+        if any(p != "dice" for p in portals):   # Dice's list is read without AI
+            reader = Reader(settings["model"], backend=make_backend(full_config, claude_model=settings["model"]))
     except FatalAIError as exc:
         print(f"STOPPED: {exc}")
         return 2
     pages = max_pages or settings["max_pages"]
-    print(f"Syncing {', '.join(settings['sites'][p]['name'] for p in portals)} (read-only, up to {pages} page(s) each)", flush=True)
+    print(f"Syncing {', '.join(settings['sites'][p]['name'] for p in portals)} (read-only)", flush=True)
     total_new = 0
     with sync_playwright() as p:
         context = _open_browser(p, settings["headless"])
@@ -469,7 +494,7 @@ def run_sync(portals: list[str], max_pages: int | None = None) -> int:
                 site = settings["sites"][key]
                 print(f"\n== {site['name']} ==", flush=True)
                 try:
-                    result, apps, note = sync_portal(context, reader, key, site, pages)
+                    result, apps, note = sync_dice(context) if key == "dice" else sync_portal(context, reader, key, site, pages)
                 except Exception as exc:
                     reason = fatal_api_reason(exc)
                     if reason:

@@ -36,6 +36,7 @@ job-agent/
 ├── gemini_browser.py        # Gemini for the browser agent: waits when it's overloaded, then switches model
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
+├── dice_applied.py          # Read your applied jobs on Dice, without AI
 ├── portals.py               # Log in to job sites once, then sync your submitted applications
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
@@ -377,6 +378,10 @@ python portals.py sync                     # or click "Sync now" in the dashboar
 python portals.py check                    # is Dice still signed in? (no AI request)
 python portals.py list                     # print what's been synced
 ```
+
+After every unattended run that sent something on Dice, the agent also reads your applied jobs there by itself, without
+AI requests (`dice_applied.py`). Applications marked `APPROVED_UNCONFIRMED` that Dice lists become `SUBMITTED`, and the
+email says what was found. If the check fails, the run and its email are not affected.
 
 Login and sync open **Dice only**: the other sites can lock an account that a program or a server signs in to. If Dice
 signs the agent out, a run keeps its Dice jobs for the next run and the email says so. A Chrome window opens on the same profile and visits

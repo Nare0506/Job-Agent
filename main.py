@@ -47,7 +47,7 @@ import ai_costs
 import dice
 import sites
 from answers import fingerprint
-from browser_profile import free_profile
+from browser_profile import close_profile_browser, free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
@@ -989,6 +989,55 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
     return row
 
 
+SYNC_SECONDS = 300
+SYNC_LATEST_HOURS = 5.25   # the scheduler ends a run after 5.75 hours, and the report must still go out
+
+
+def sync_dice_after_run(started: datetime) -> list[str]:
+    """Compare the log with your applied jobs on Dice, in a process of its own. Returns lines for the email.
+    It must never cost the run its result or its report, so every failure is only a line."""
+    waiting = {r["URL"]: r for r in latest_rows() if r.get("Status") == "APPROVED_UNCONFIRMED" and "dice.com/" in (r.get("URL") or "")}
+    if not (LAST_DICE or waiting) or RUN_COUNTS["_dice_signed_out"]:
+        return []
+    if datetime.now() - started > timedelta(hours=SYNC_LATEST_HOURS):
+        return ["Dice was not checked after this run, because the run took too long."]
+    asked = datetime.now().strftime("%Y-%m-%d %H:%M")
+    print("\nChecking the applications against your list on Dice...", flush=True)
+    failed = "Your list on Dice could not be read after this run. The applications above are not affected."
+    try:
+        done = subprocess.run([sys.executable, "-u", str(BASE_DIR / "portals.py"), "sync", "--portal", "dice"], cwd=BASE_DIR,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SYNC_SECONDS)
+        print(done.stdout, flush=True)
+        state = json.loads((BASE_DIR / "portal_sync_state.json").read_text(encoding="utf-8"))["dice"]
+        if done.returncode or state["last_sync"] < asked:
+            return [failed]
+        if state["result"] == "login_required":
+            return ["DICE HAS SIGNED YOU OUT. Click \"Log in to Dice\" in the dashboard before the next run."]
+        if state["result"] != "applied_jobs":
+            return [failed]
+        confirmed = {r["URL"] for r in latest_rows() if r.get("URL") in waiting and r.get("Status") == "SUBMITTED"}
+        for url in confirmed:
+            if (waiting[url].get("Date") or "") >= started.strftime("%Y-%m-%d %H:%M"):   # from this run
+                RUN_COUNTS["APPROVED_UNCONFIRMED"] -= 1
+                RUN_COUNTS["SUBMITTED"] += 1
+        for item in RUN_TAILORED:
+            if item["job"].url in confirmed and item["status"] == "APPROVED_UNCONFIRMED":
+                item["status"] = "SUBMITTED"
+        lines = [f"Dice lists {state['count']} applied jobs."]
+        if confirmed:
+            lines.append(f"{len(confirmed)} unconfirmed application(s) went through: Dice lists them.")
+        if left := len(waiting) - len(confirmed):
+            lines.append(f"{left} unconfirmed application(s) were not on the part of the list that was read. Look for them in My Jobs on Dice.")
+        return lines
+    except (Exception, KeyboardInterrupt) as exc:
+        logger.warning("Dice sync: %s", type(exc).__name__)
+        try:
+            close_profile_browser()   # or the next run finds the profile in use
+        except Exception:
+            pass
+        return [failed]
+
+
 def left_out_lines() -> list[str]:
     """What this run did not apply to, and why, for the email."""
     c = RUN_COUNTS
@@ -1151,10 +1200,11 @@ def main() -> None:
         code = 2
         print(f"\nSTOPPED: {exc}\nThe remaining jobs were not logged, so they will be tried again on the next run.")
     finally:
+        checked = sync_dice_after_run(started) if (args.auto or args.same_resume) and result != "interrupted" else []
         row = record_run(args, started, result)
         if args.email:
             from mailer import email_results
-            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines())
+            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked)
         if args.auto:
             notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))
