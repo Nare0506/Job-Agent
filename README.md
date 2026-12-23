@@ -40,6 +40,7 @@ job-agent/
 ├── portals.py               # Log in to job sites once, then sync your submitted applications
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
+├── recruiters.py            # Pasted postings: tailored resume + email to the recruiter
 ├── templates/dashboard.html # Dashboard page
 ├── static/                  # JobAstra logo and app icon
 ├── config.json              # Search terms, locations, score threshold, models
@@ -352,6 +353,23 @@ the agent's "needs you" questions show up the same way, with a text box for answ
 It listens on 127.0.0.1 only, and every action needs a per-launch token, so other machines
 and other websites can't start runs or answer prompts. Quitting the dashboard (Ctrl+C) stops
 any run it started.
+
+## Email recruiters
+
+For postings that ask for a resume by email. Paste one or more into **Email recruiters** on the dashboard. The agent splits them, scores
+each one, and for a good fit makes a tailored resume and a short email. Read the draft, change it if you like, and press **Send**.
+
+- It only writes to addresses in the posting you pasted, never twice for the same role, and at most 15 times in 24 hours.
+- A warning on a draft means that you should look first: the posting limits who can apply (visa, local candidates, interview in person), asks
+  for a detail that you haven't filled in, or names an employer from your resume.
+- **Your details** (location, work authorization, rate, availability) go into an email only when the posting asks for them, as you typed them.
+- **Send automatically** can be switched on after you have sent one email yourself. Drafts with a warning still wait for you.
+- When the free AI limit is used up, pasted postings wait, and the schedule tries them again.
+- Emails go out through the mailbox in `.env` that sends the reports. To use another one, set `RECRUITER_EMAIL_USER` and
+  `RECRUITER_EMAIL_PASSWORD` (a Gmail App Password). Replies go to the email address on your profile.
+- Optional in `config.json`: `"recruiters": {"min_match_score": 7, "daily_cap": 15, "seconds_between_emails": 60}`.
+
+Everything is kept in `recruiters.json`, which stays out of Git. `main.py --report` and the emailed report list what was sent.
 
 ## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
 

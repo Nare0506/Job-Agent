@@ -40,6 +40,7 @@ import threading
 import time
 from pathlib import Path
 
+import recruiters
 import sites
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
@@ -448,6 +449,65 @@ def api_run_stop():
     require_token()
     if current_run:
         current_run.stop()
+    return jsonify({"ok": True})
+
+
+# --------------------------------------------------------------------------------------
+# Email recruiters (recruiters.py)
+# --------------------------------------------------------------------------------------
+recruiter_worker: subprocess.Popen | None = None
+
+
+def _start_recruiter_work() -> None:
+    """Read, score and write in a process of its own: the AI can take minutes. It exits at once if one is already busy,
+    and that one also picks up what was just pasted."""
+    global recruiter_worker
+    logs = BASE_DIR / "logs"
+    logs.mkdir(exist_ok=True)
+    with (logs / "recruiters.log").open("a", encoding="utf-8") as log:
+        recruiter_worker = subprocess.Popen([sys.executable, "-u", str(BASE_DIR / "recruiters.py"), "work"], cwd=BASE_DIR,
+                                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+
+
+@app.get("/api/recruiters")
+def api_recruiters():
+    try:
+        data = recruiters.load()
+    except (OSError, ValueError):
+        return jsonify({"error": "recruiters.json could not be read, so nothing is sent."}), 500
+    account = recruiters.smtp()
+    for item in data["items"]:
+        item["resume_pdf"] = _existing_pdf(item.get("resume_pdf", ""))
+    return jsonify({**data, "sender": account["user"] if account else "", "detail_names": recruiters.DETAILS,
+                    "sent_last_day": recruiters.sent_last_day(data), "daily_cap": int(recruiters.settings()["daily_cap"]),
+                    "busy": bool(recruiter_worker and recruiter_worker.poll() is None)})
+
+
+@app.post("/api/recruiters/<action>")
+def api_recruiters_action(action: str):
+    require_token()
+    body = request.get_json(silent=True) or {}
+    text = lambda key: str(body.get(key) or "")
+    try:
+        if action == "paste":
+            recruiters.add_paste(text("text"))
+        elif action == "send":
+            recruiters.edit(text("id"), text("subject"), text("body"))
+            recruiters.send(text("id"))
+        elif action == "dismiss":
+            recruiters.dismiss(text("id"))
+        elif action == "prepare":
+            recruiters.prepare_anyway(text("id"))
+        elif action == "details":
+            recruiters.save_details(body)
+        elif action == "auto":
+            recruiters.set_auto(body.get("on") is True)
+        elif action != "retry":
+            abort(404)
+    except (OSError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 409
+    if action in {"paste", "prepare", "retry"} or (action == "auto" and body.get("on") is True):
+        _start_recruiter_work()
     return jsonify({"ok": True})
 
 

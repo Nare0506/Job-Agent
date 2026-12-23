@@ -45,6 +45,7 @@ from dotenv import load_dotenv
 
 import ai_costs
 import dice
+import recruiters
 import sites
 from answers import fingerprint
 from browser_profile import close_profile_browser, free_profile
@@ -1112,6 +1113,10 @@ def report(days: int = 7) -> None:
             print(f"   {line}")
     if skipped := sum(1 for r in latest_rows() if r.get("Status") == SKIPPED_SITE and (r.get("Date") or "")[:10] == today):
         print(f"\nLeft out today, because they can only be sent inside LinkedIn, Indeed or Monster: {skipped}")
+    if lines := recruiters.report_lines():
+        print("\nRecruiters, last 24 hours:")
+        for line in lines:
+            print(f"   {line}")
     print(f"\nLast {days} days:")
     print("   Date         Submitted  Needs you")
     for n in range(days):
@@ -1209,7 +1214,7 @@ def main() -> None:
         row = record_run(args, started, result)
         if args.email:
             from mailer import email_results
-            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked)
+            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked, recruiters.report_lines())
         if args.auto:
             notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))

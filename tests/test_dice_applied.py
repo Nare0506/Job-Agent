@@ -147,7 +147,7 @@ def test_unattended_run_syncs_before_the_report_and_keeps_its_exit_code(sandbox,
         return 2
     monkeypatch.setattr(main, "run", run)
     monkeypatch.setattr(main, "sync_dice_after_run", lambda started: order.append("sync") or ["Dice lists 7 applied jobs."])
-    monkeypatch.setattr("mailer.email_results", lambda *a: order.append(a[-1]))
+    monkeypatch.setattr("mailer.email_results", lambda *a: order.append(a[5]))
     monkeypatch.setattr("sys.argv", ["main.py", "--auto", "--email"])
     with pytest.raises(SystemExit) as stop:
         main.main()
