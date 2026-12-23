@@ -42,6 +42,14 @@ class FitScore(BaseModel):
     reasoning: str = Field(description="Two or three sentences explaining the score")
     matching_qualifications: list[str]
     missing_qualifications: list[str]
+    entry_level_or_low_paid: bool = Field(description="True only if the job is clearly entry-level or its stated pay is low")
+
+
+class ResumeCheck(BaseModel):
+    score: int = Field(description="How well the tailored resume matches the job, from 1 to 10")
+    show_better: list[str] = Field(description="Job requirements the MASTER resume supports but the tailored resume "
+                                               "doesn't show or shows too weakly, with the fact to use")
+    lacking: list[str] = Field(description="Job requirements the master resume doesn't support at all")
 
 
 class SkillGroup(BaseModel):
@@ -67,6 +75,22 @@ class TailoredApplication(BaseModel):
     education: list[str]
     projects: list[str] = Field(description="Standalone PROJECTS section bullets, if the master resume has one")
     certifications: list[str]
+    cover_letter: str = Field(description="Cover letter body, 150-250 words, paragraphs separated by blank lines")
+
+
+# Change this when resumes are made in a new way: saved jobs then get new PDFs instead of the old ones.
+RESUME_FORMAT = "whole master resume, 10.5 pt"
+
+
+class BulletEdit(BaseModel):
+    number: int = Field(description="The bullet's number in <bullets>")
+    text: str = Field(description="The same bullet, reworded for this job, with every fact and number it has")
+
+
+class TailorPlan(BaseModel):
+    """What changes for one job. Everything else comes from the master resume word for word, so nothing gets lost."""
+    summary: str = Field(description="Professional summary aimed at this job, 4-6 sentences")
+    bullets: list[BulletEdit] = Field(description="The 15 to 25 bullets that matter most for this job, most important first")
     cover_letter: str = Field(description="Cover letter body, 150-250 words, paragraphs separated by blank lines")
 
 
@@ -129,6 +153,33 @@ def parse_master_roles(master_text: str) -> list[MasterRole]:
     return [r for r in roles if any(g.bullets for g in r.groups)]
 
 
+def master_application(master_text: str) -> TailoredApplication:
+    """The master resume as it is, ready for render_resume_pdf: nothing is tailored and no AI is asked."""
+    sections: dict[str, list[str]] = {}
+    name = ""
+    for line in (l.strip() for l in master_text.splitlines()):
+        if _SECTION.match(line) and len(line) > 3:
+            name = line.removeprefix("PROFESSIONAL ").removeprefix("WORK ").removeprefix("TECHNICAL ")
+            sections.setdefault(name, [])
+        elif line and name:
+            sections[name].append(line.lstrip("-\u2022* ").strip())
+    roles = parse_master_roles(master_text)
+    known = {"SUMMARY", "SKILLS", "EXPERIENCE", "EDUCATION", "CERTIFICATIONS", "PROJECTS"}
+    if not roles or not sections.get("SUMMARY"):
+        raise ValueError("The SUMMARY or EXPERIENCE section of the master resume could not be read")
+    # The first all-caps line can be your name; any other section would be lost without a word.
+    if lost := [s for s, lines in sections.items() if s not in known and lines and s != next(iter(sections))]:
+        raise ValueError(f"Sections of the master resume that would be left out: {', '.join(lost)}")
+    skills = [line.partition(":") for line in sections.get("SKILLS", [])]
+    return TailoredApplication(
+        summary=" ".join(sections["SUMMARY"]),
+        skills=[SkillGroup(category=c.strip(), items=[i.strip()]) if i.strip() else SkillGroup(category="Skills", items=[c.strip()])
+                for c, _, i in skills],
+        experience=[RoleRewrite(role_id=n, header="\n".join(r.header), groups=r.groups) for n, r in enumerate(roles)],
+        education=sections.get("EDUCATION", []), projects=sections.get("PROJECTS", []),
+        certifications=sections.get("CERTIFICATIONS", []), cover_letter="")
+
+
 def _roles_block(roles: list[MasterRole]) -> str:
     out = []
     for n, r in enumerate(roles):
@@ -165,6 +216,11 @@ class Tailor:
         self.roles = parse_master_roles(master_resume)
         if not self.roles:
             logger.warning("Could not read the roles in the EXPERIENCE section; role headers come from the model")
+        try:
+            self.master = master_application(master_resume)
+        except ValueError as exc:   # then the model writes the whole resume (_tailor_freely)
+            logger.warning("%s", exc)
+            self.master = None
 
     def _parse(self, *, system: str, prompt: str, schema: type[BaseModel], effort: str, max_tokens: int,
                backend=None):
@@ -180,7 +236,10 @@ class Tailor:
             "7 means a credible, competitive applicant; reserve 9-10 for near-perfect matches. "
             "Being far overqualified is a poor fit too: if the job is clearly entry-level or junior (it asks "
             "for about 0-2 years, or its stated pay is at a junior level) and the candidate is well past that, "
-            "score it 5 or lower. Missing pay or years is not a sign of a junior job. "
+            "score it 4 or lower. Missing pay or years is not a sign of a junior job. "
+            "Set entry_level_or_low_paid to true only if the job says it is entry-level or junior, asks for no more "
+            "than 2 years of experience, or states pay whose TOP end is $80,000 a year or less, or $40 an hour or "
+            "less. A low fit alone, or missing pay, is not a reason. "
             "Judge only on what the resume actually says."
         )
         prompt = _job_block(job) + "\nScore this job for the candidate."
@@ -189,7 +248,103 @@ class Tailor:
         result.score = max(1, min(10, result.score))
         return result
 
-    def tailor(self, job: Job, candidate_name: str) -> TailoredApplication:
+    def check_resume(self, job: Job, app: TailoredApplication) -> ResumeCheck:
+        """Score the finished resume the way an employer's screening would."""
+        system = (
+            "You screen resumes for a recruiter. Rate how well <tailored_resume> matches the job from 1 to 10: do the "
+            "summary, skills and bullet points show the job's required skills and duties, in the job's own words, most "
+            "important first? 8 means it passes screening and gets a call. Be strict and don't round up. "
+            "<master_resume> holds everything that is true about the candidate; use it only to say what the "
+            "tailored resume could still show, and never suggest anything it doesn't support."
+        )
+        prompt = f"{_job_block(job)}<tailored_resume>\n{resume_text(app)}\n</tailored_resume>\nRate the tailored resume."
+        check = self._parse(system=system, prompt=prompt, schema=ResumeCheck, effort="low", max_tokens=4000,
+                            backend=self.scoring_backend)
+        check.score = max(1, min(10, check.score))
+        return check
+
+    def tailor_to_target(self, job: Job, candidate_name: str, target: int = 8,
+                         max_revisions: int = 2) -> tuple[TailoredApplication, ResumeCheck | None]:
+        """Tailor, check, and revise with true facts only until the resume reaches `target`. Returns the best version."""
+        best = self.tailor(job, candidate_name)
+        try:
+            check = self.check_resume(job, best)
+            for _ in range(max_revisions):
+                if check.score >= target or not check.show_better:   # nothing true left to add
+                    break
+                app = self.tailor(job, candidate_name, improve=check.show_better, previous=best)
+                again = self.check_resume(job, app)
+                if again.score <= check.score:
+                    break
+                best, check = app, again
+        except Exception as exc:   # the resume itself is fine: apply with it
+            logger.warning("Could not check the tailored resume: %s", exc)
+            return best, None
+        return best, check
+
+    def tailor(self, job: Job, candidate_name: str, improve: list[str] | None = None,
+               previous: TailoredApplication | None = None) -> TailoredApplication:
+        """The whole master resume with the summary, the order and the wording of the key bullets fitted to the job."""
+        if self.master is None:
+            return self._tailor_freely(job, candidate_name, improve, previous)
+        system = (
+            "You tailor resumes and write cover letters. ABSOLUTE RULE: never fabricate. Use only facts in the master "
+            "resume: no new tools, numbers, employers, responsibilities or achievements. If the job asks for something "
+            "the candidate lacks, leave it out; do not imply it.\n"
+            "The resume keeps every role, project and bullet of the master resume; you decide what comes first and how "
+            "it is worded. Return (1) a summary for this job, (2) the bullets that matter most for this job, chosen "
+            "from <bullets> by number, most important first, each reworded in the job's own vocabulary where that is "
+            "truthful. Never shorten a bullet or drop a fact or number from it. Bullets you don't return stay as they "
+            "are. (3) A cover letter, specific to the company and role, confident, under 250 words, with no "
+            "placeholders, no greeting line and no signature (they are added separately)."
+        )
+        prompt = _job_block(job) + self._numbered_bullets() + f"\nTailor the resume and write the cover letter for {candidate_name}."
+        if improve and previous:
+            prompt += (f"\n<previous_version>\n{resume_text(previous)}\n</previous_version>\n"
+                       "A recruiter said the previous version should show these better. Work them in where the master "
+                       "resume supports them, and ignore any that it doesn't:\n- " + "\n- ".join(improve))
+        plan = self._parse(system=system, prompt=prompt, schema=TailorPlan, effort="medium", max_tokens=12000)
+        return self._apply_plan(plan, job)
+
+    def _numbered_bullets(self) -> str:
+        out, n = [], 0
+        for role in self.master.experience:
+            out.append(role.header.replace("\n", " | "))
+            for group in role.groups:
+                out += [f"  {group.heading}"] if group.heading else []
+                for bullet in group.bullets:
+                    out.append(f"  [{n}] {bullet}")
+                    n += 1
+        return "<bullets>\n" + "\n".join(out) + "\n</bullets>\n"
+
+    def _apply_plan(self, plan: TailorPlan, job: Job) -> TailoredApplication:
+        app = self.master.model_copy(deep=True)
+        master = _norm(self.master_resume)
+        if plan.summary.strip() and not _numbers(plan.summary) - _numbers(self.master_resume):
+            app.summary = plan.summary.strip()
+        app.cover_letter = plan.cover_letter
+        chosen = {e.number: (rank, e.text.strip()) for rank, e in reversed(list(enumerate(plan.bullets)))}
+        n = 0
+        for role in app.experience:
+            for group in role.groups:
+                rows = []
+                for i, original in enumerate(group.bullets):
+                    rank, text = chosen.get(n, (len(plan.bullets) + 1, original))
+                    if _is_environment(original):   # the list of tools closes the role
+                        rank, text = len(plan.bullets) + 2, original
+                    rows.append((rank, i, text if _same_facts(original, text, master) else original))
+                    n += 1
+                group.bullets = [text for _, _, text in sorted(rows)]
+        wanted = _norm_loose(f"{job.title} {job.description}")
+        asked = lambda item: f" {_norm_loose(item)} " in f" {wanted} " if _norm_loose(item) else False
+        for group in app.skills:
+            items = [i.strip() for i in re.split(r",\s*(?![^()]*\))", ", ".join(group.items)) if i.strip()]
+            group.items = sorted(items, key=lambda i: not asked(i))   # stable: the job's own tools first
+        app.skills.sort(key=lambda g: -sum(asked(i) for i in g.items))
+        return app
+
+    def _tailor_freely(self, job: Job, candidate_name: str, improve: list[str] | None = None,
+               previous: TailoredApplication | None = None) -> TailoredApplication:
         system = (
             "You tailor resumes and write cover letters. ABSOLUTE RULE: never fabricate. Use only "
             "employers, job titles, dates, degrees, certifications, projects, metrics and skills that "
@@ -209,6 +364,10 @@ class Tailor:
         )
         prompt = (_job_block(job) + _roles_block(self.roles)
                   + f"\nTailor the resume and write the cover letter for {candidate_name}.")
+        if improve and previous:
+            prompt += (f"\n<previous_version>\n{resume_text(previous)}\n</previous_version>\n"
+                       "A recruiter said the previous version should show these better. Work them in where the master "
+                       "resume supports them, and ignore any that it doesn't:\n- " + "\n- ".join(improve))
         result = self._parse(
             system=system, prompt=prompt, schema=TailoredApplication, effort="medium", max_tokens=20000
         )
@@ -266,6 +425,25 @@ _FILLER = {"and", "or", "with", "the", "a", "an", "of", "for", "in", "on", "to",
            "etc", "including", "plus", "cli", "design", "engineering", "management", "basics"}
 
 
+def _numbers(text: str) -> set[str]:
+    return set(re.findall(r"\d+(?:[.,]\d+)*", text))
+
+
+def _is_environment(bullet: str) -> bool:
+    return bool(re.match(r"(?:environment|tech stack|technologies)\b[^:]{0,20}:", bullet, re.I))
+
+
+def _same_facts(original: str, text: str, master: str) -> bool:
+    """False if a reworded bullet lost much of its text or a number, or names a number or tool it shouldn't."""
+    if text == original:
+        return True
+    if len(text) < 0.75 * len(original) or _numbers(text) != _numbers(original):
+        return False
+    # Names (words with a capital or digit after the first word) must be somewhere in the master resume.
+    names = [w.strip(".,;:()'\"") for w in re.split(r"[\s/]+", text)[1:]]
+    return all(w.lower() in master for w in names if re.search(r"[A-Z0-9]", w))
+
+
 def _skill_tokens(skill: str) -> list[str]:
     """Split a grouped skill string into individual skills: separators , / ( ) ; | & + and ' and '."""
     parts = re.split(r"[,/;|()\[\]&]|\s\+\s|\band\b|\s-\s", skill, flags=re.IGNORECASE)
@@ -280,6 +458,20 @@ def _token_in_resume(token: str, master: str, master_words: set[str]) -> bool:
     words = [w for w in loose_token.split() if w not in _FILLER]
     loose_words = set(_norm_loose(master).split())
     return bool(words) and all(w in loose_words or w in master_words for w in words)
+
+
+def resume_text(app: TailoredApplication) -> str:
+    """The tailored resume as plain text, for the check."""
+    lines = ["SUMMARY", app.summary, "", "SKILLS", *(f"{g.category}: {', '.join(g.items)}" for g in app.skills), "", "EXPERIENCE"]
+    for role in app.experience:
+        lines.append(role.header)
+        for group in role.groups:
+            lines += [group.heading] if group.heading else []
+            lines += [f"- {b}" for b in group.bullets]
+    for title, items in (("PROJECTS", app.projects), ("EDUCATION", app.education), ("CERTIFICATIONS", app.certifications)):
+        if items:
+            lines += ["", title, *items]
+    return "\n".join(lines)
 
 
 def _job_block(job: Job) -> str:
@@ -307,12 +499,12 @@ def _styles():
     base = getSampleStyleSheet()
     return {
         "name": ParagraphStyle("name", parent=base["Title"], fontSize=18, spaceAfter=2, alignment=TA_CENTER),
-        "contact": ParagraphStyle("contact", parent=base["Normal"], fontSize=9, alignment=TA_CENTER,
+        "contact": ParagraphStyle("contact", parent=base["Normal"], fontSize=10, alignment=TA_CENTER,
                                   textColor=colors.HexColor("#444444")),
-        "h2": ParagraphStyle("h2", parent=base["Heading2"], fontSize=11.5, spaceBefore=8, spaceAfter=2,
+        "h2": ParagraphStyle("h2", parent=base["Heading2"], fontSize=12.5, spaceBefore=10, spaceAfter=3, keepWithNext=1,
                              textColor=colors.HexColor("#1F3A5F")),
-        "role": ParagraphStyle("role", parent=base["Normal"], fontSize=10, leading=13, spaceBefore=4),
-        "body": ParagraphStyle("body", parent=base["Normal"], fontSize=9.5, leading=12.5),
+        "role": ParagraphStyle("role", parent=base["Normal"], fontSize=11, leading=14.5, spaceBefore=7, keepWithNext=1),
+        "body": ParagraphStyle("body", parent=base["Normal"], fontSize=10.5, leading=14),
         "letter": ParagraphStyle("letter", parent=base["Normal"], fontSize=10.5, leading=15, spaceAfter=10),
     }
 

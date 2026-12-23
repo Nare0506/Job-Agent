@@ -11,7 +11,7 @@ import main
 from llm import FatalAIError, GeminiBackend, ai_config, classify_gemini_error, make_backend, retry_delay
 from tailor import FitScore, Tailor
 
-SCORE = FitScore(score=8, reasoning="Good", matching_qualifications=["AWS"], missing_qualifications=[])
+SCORE = FitScore(score=8, reasoning="Good", matching_qualifications=["AWS"], missing_qualifications=[], entry_level_or_low_paid=False)
 
 
 def quota_error(per: str = "Minute", delay: str = "37s", limit: int = 10):
@@ -285,7 +285,7 @@ def two_keys(monkeypatch):
     clients = {"free-key": FakeGemini(), "paid-key": FakeGemini()}
     monkeypatch.setenv("GEMINI_API_KEY", "free-key")
     monkeypatch.setenv("GEMINI_PAID_API_KEY", "paid-key")
-    monkeypatch.setattr(genai, "Client", lambda api_key: clients[api_key])
+    monkeypatch.setattr(genai, "Client", lambda api_key, **kw: clients[api_key])
     return clients["free-key"], clients["paid-key"]
 
 
@@ -340,3 +340,28 @@ def test_report_shows_spending_and_the_average_application():
     text = "\n".join(ai_costs.summary(10, True))
     assert "Paid key: $0.07 of your $10.00 limit" in text and "10 free, 10 paid" in text
     assert "10 requests, 204,000 tokens; about $0.07" in text
+
+
+def test_request_that_never_answers_is_given_up_and_the_next_model_tried(gemini):
+    import httpx
+    gemini.queue = [httpx.ReadTimeout("no answer")] * 2 + [FakeResponse(parsed=SCORE)]
+    b = backend()
+    assert ask(b) == SCORE and [c["model"] for c in gemini.calls] == ["m1", "m1", "m2"]
+
+
+def test_real_client_does_not_wait_forever(monkeypatch):
+    import socket
+    import time
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:   # accepts the request and never answers
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{silent.getsockname()[1]}")
+        for var in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr(llm, "REQUEST_SECONDS", 0.5)
+        b = GeminiBackend(["m1"], seconds_between_calls=0)
+        b.sleep = lambda s: None
+        start = time.monotonic()
+        with pytest.raises(llm._connection_errors()):
+            ask(b)
+        assert time.monotonic() - start < 20

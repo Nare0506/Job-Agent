@@ -7,7 +7,7 @@
 
 Scrapes LinkedIn + Indeed + Dice, scores each job 1–10 against your master resume with AI (Google
 Gemini's free tier by default, or Claude),
-tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 7+, then fills
+tailors a resume + cover letter (no fabrication) into PDFs for jobs scoring 5+, then fills
 the application in a visible browser with `browser-use`. Run it by hand and it **pauses for
 your approval before Submit**, or let it run by itself every day at 4:00 and 10:00 AM Eastern
 (see [Daily unattended runs](#daily-unattended-runs)). Every job is logged to `applications_log.csv`.
@@ -25,6 +25,7 @@ job-agent/
 ├── main.py                  # Orchestrator: scrape -> score -> tailor -> apply -> log
 ├── scraper.py               # python-jobspy search + de-duplication
 ├── dice.py                  # Dice search, through Dice's free public job search service
+├── dice_form.py             # Fills in Dice's own application form without AI requests
 ├── terminal.py              # Terminal questions that ignore keys pressed too early
 ├── tailor.py                # AI scoring/tailoring + reportlab PDF rendering
 ├── llm.py                   # The AI behind tailoring: Gemini (free tier, default) or Claude
@@ -53,7 +54,7 @@ job-agent/
 ├── applications_log.csv     # Every job, created on first run
 ├── runs_log.csv             # One row per run: how many were submitted, need you, ... (git-ignored)
 ├── answers_log.csv          # Every question the agent answered, per application (git-ignored)
-├── saved_answers.json       # Answers reused across applications; edit to correct one (git-ignored)
+├── saved_answers.json       # Answers reused across applications; to correct one, edit it and add "keep": true (git-ignored)
 ├── logs/                    # Output of the scheduled runs (git-ignored)
 ├── browser_profile/         # Your job site logins (git-ignored, created by portals.py login)
 └── portal_applications.csv  # Applications synced from the job sites (git-ignored)
@@ -104,6 +105,8 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
 | `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
+| `min_match_score` | the lowest match score that still gets an application on Dice; `0` = apply to every job that passes the title rules. Without it, `tailoring.min_match_score` counts. Entry-level jobs and jobs that pay at most $80,000 a year or $40 an hour are always left out |
+| `minutes_between_applications` | pause between two applications on Dice in unattended runs. If Dice says "Take a short break from applying", its other jobs wait for the next run |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |
 | `easy_apply_only` | `true` = only jobs you apply to on Dice itself |
 | `willing_to_sponsor_only` | `true` = only jobs marked as sponsoring visas (few employers tick it) |
@@ -121,10 +124,10 @@ Scoring and tailoring use Google Gemini's free tier unless you choose Claude, in
 
 ```json
 "ai": {"provider": "gemini", "gemini_model": "gemini-3.8-flash",
-       "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+       "gemini_fallback_models": ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
        "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
        "gemini_browser_model": "gemini-3.6-flash",
-       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+       "gemini_browser_fallback_models": ["gemini-3.5-flash-lite"],
        "claude_model": "claude-opus-5-5", "seconds_between_calls": 6}
 ```
 
@@ -206,7 +209,7 @@ with a skill are counted from the dates of the roles that mention it.
 * Every question and answer is written to `answers_log.csv` (company, job, question, answer,
   confidence, why). Check it after the first few runs.
 * Answers that fit any company are saved in `saved_answers.json` and reused, so every
-  application answers the same way. Edit an answer there to correct it for all later runs.
+  application answers the same way. To correct one for all later runs, edit it there and add `"keep": true`.
 * Add facts to `candidate_profile.json` (e.g. `preferences.salary_number`,
   `preferences.willing_to_travel`, `standard_answers`) to steer answers.
 
@@ -245,7 +248,36 @@ those under "Need you today" with their links and the reason. To finish them, ru
 each form again with the same PDFs and waits while you log in or solve the CAPTCHA in the browser
 window. An application that crashed or ran out of steps before Submit is tried once more by the next run
 (`applier.max_steps` and `applier.max_minutes` in `config.json` set its limits). A scheduled run
-that was cut off is started once more, and `--report` says so.
+that was cut off is started once more, and `--report` says so. A scheduled run that writes nothing to
+its log for 30 minutes is ended and started once more; one that takes 5¾ hours is ended.
+If a run is cut off after Submit was approved, that job is marked `APPROVED_UNCONFIRMED` and is not sent again.
+`python scheduler.py same-resume --at 22:30` does one extra run at that time (this computer's clock) for Dice only: it
+sends your master resume, not tailored, to every matching job, and asks the AI nothing but questions on forms.
+If you checked that an unconfirmed application did not go through, `python main.py --not-sent "Company name"` queues it again.
+If you submit a waiting job by hand, tell the agent with `python main.py --applied "Company name"`.
+
+**Nothing is lost between runs.** An unattended run scores every new job first, then applies to the best
+matches first, Dice before the other sites (its form needs few AI requests). Jobs it doesn't reach (`schedule.max_applications_per_run`, `schedule.max_run_hours`, or the
+AI limits) stay in `job_queue.json` for 7 days and are applied to by the next runs.
+
+**Resume length.** A tailored resume keeps every role, project and bullet of the master resume. The AI writes the
+summary, puts the bullets and skills the job asks for first, and rewords the key bullets. A reworded bullet that
+lost a fact, or has a number or tool it shouldn't, is replaced by the original.
+
+**AI requests.** An unattended run first sends every Dice job its form script can do. The browser agent, which can use
+up a day of free requests, comes last, and doesn't use `gemini-3.1-flash-lite`, so that scoring and resumes can.
+
+**Resume score.** Each tailored resume is scored against its job. Below `tailoring.target_resume_score` (8) it is
+revised up to `max_revisions` times, only with facts from the master resume. If the job asks for things you don't
+have, it can stay lower: the best version is sent, and the log says what is missing.
+
+**Changing your resume or profile.** Nothing made from the old version is used again: waiting jobs are scored
+again, saved applications get new PDFs, and saved answers are decided again (add `"keep": true` to an answer in
+`saved_answers.json` to keep it).
+
+**Dice's own form** is filled in by `dice_form.py`, not by the AI. When it meets something it doesn't know, it
+stops before Submit, notes the form's labels in `logs/dice_form.log`, and the browser agent takes over
+(`applier.use_dice_form: false` turns it off).
 
 **No duplicates.** Each run skips every job an earlier run already handled, matched by the
 listing link *and* by company + job title (the same job on LinkedIn and Indeed has two links),

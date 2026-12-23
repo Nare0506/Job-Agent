@@ -8,12 +8,12 @@ import httpx
 import pytest
 
 import main
-from conftest import make_job
-from tailor import BulletGroup, FitScore, RoleRewrite, SkillGroup, TailoredApplication
+from conftest import make_job, write_config
+from tailor import BulletGroup, FitScore, ResumeCheck, RoleRewrite, SkillGroup, TailoredApplication
 
 
 def args(**kw):
-    base = dict(finish=False, dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, label="", report=False, verbose=False)
+    base = dict(finish=False, dry_run=False, tailor_only=False, email=False, max_apps=0, yes=True, hours_old=0, auto=False, same_resume=False, label="", report=False, verbose=False)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -45,7 +45,14 @@ class FakeTailor:
         if FakeTailor.fail_scoring:
             raise FakeTailor.fail_scoring
         return FitScore(score=FakeTailor.scores.get(job.company, 8), reasoning=f"fit for {job.company}",
-                        matching_qualifications=[], missing_qualifications=[])
+                        matching_qualifications=[], missing_qualifications=[],
+                        entry_level_or_low_paid=job.company.startswith("Junior"))
+
+    resume_score = 8
+
+    def tailor_to_target(self, job, name, target, max_revisions):
+        check = ResumeCheck(score=FakeTailor.resume_score, show_better=[], lacking=["Azure"])
+        return self.tailor(job, name), check
 
     def tailor(self, job, name):
         if FakeTailor.fail_tailoring:
@@ -65,7 +72,7 @@ def pipeline(monkeypatch):
     ctl = argparse.Namespace(jobs=[], applied=[], results={}, profile_busy=None)
 
     async def fake_apply(job, profile, resume_pdf, cover_pdf, cover_text, **kw):
-        assert resume_pdf.is_file() and cover_pdf.is_file()
+        assert resume_pdf.is_file() and (cover_pdf is None or cover_pdf.is_file())
         ctl.applied.append((job.company, kw["auto"]))
         return ctl.results.get(job.company, ("SUBMITTED", "Confirmation page seen"))
 
@@ -146,6 +153,7 @@ def test_full_run_applies_and_respects_max_apps(pipeline, sandbox):
 
 
 def test_auto_mode_uses_schedule_cap_and_passes_auto(pipeline, sandbox):
+    write_config(sandbox, schedule={"max_applications_per_run": 10})
     pipeline.jobs = jobs(*[f"C{i}" for i in range(12)])
     assert pipeline.run(auto=True, yes=False) == 0
     assert len(pipeline.applied) == 10  # config.json schedule.max_applications_per_run
@@ -346,3 +354,262 @@ def test_crashed_application_is_tried_once_more_by_the_next_run(pipeline, sandbo
     asyncio.run(main.run(args(auto=True)))
     assert len(pipeline.applied) == 2 and main.load_pending() == []
     assert [i["status"] for i in main.load_unfinished_by_hand()] == ["NOT_SUBMITTED"]   # now it is yours
+
+
+# ---- the queue and the resume score ----------------------------------------------------
+def test_auto_run_applies_best_first_and_keeps_the_rest_for_the_next_run(pipeline, sandbox):
+    pipeline.jobs = jobs("Ok", "Best", "Good", "Poor")
+    FakeTailor.scores = {"Ok": 5, "Best": 10, "Good": 7, "Poor": 3}
+    pipeline.run(auto=True, max_apps=2)
+    assert [c for c, _ in pipeline.applied] == ["Best", "Good"]
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("Ok", 5)]
+    pipeline.jobs = jobs("Ok", "New")          # the search may or may not find it again
+    FakeTailor.scores = {"Ok": 1, "New": 6}    # it isn't scored again
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied][2:] == ["New", "Ok"] and main.load_queue() == []
+
+
+def test_limit_while_writing_a_resume_keeps_the_whole_queue(pipeline, sandbox):
+    pipeline.jobs = jobs("A", "B")
+    main.log_application(pipeline.jobs[0], 8, "ERROR", "an earlier crash")
+    FakeTailor.fail_tailoring = main.FatalAIError("daily limit")
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    assert [i["job_obj"].company for i in main.load_queue()] == ["A", "B"]
+
+
+def test_limit_while_scoring_still_applies_to_scored_jobs(pipeline, sandbox, monkeypatch):
+    pipeline.jobs = jobs("A", "B")
+    real = FakeTailor.score_job
+    def score(self, job):
+        if job.company == "B":
+            raise main.FatalAIError("daily limit")
+        return real(self, job)
+    monkeypatch.setattr(FakeTailor, "score_job", score)
+    pipeline.run(auto=True)
+    assert pipeline.applied == [("A", True)]
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("B", None)]
+
+
+def test_old_queue_entries_expire(sandbox):
+    item = {"job_obj": make_job(), "score": 8, "reasoning": "", "added": "2026-01-01 00:00"}
+    main.save_queue([item])
+    assert main.load_queue() == []
+
+
+def test_resume_below_target_is_still_sent_and_says_what_is_missing(pipeline, sandbox, monkeypatch):
+    monkeypatch.setattr(FakeTailor, "resume_score", 6)
+    pipeline.jobs = jobs("A")
+    pipeline.run(auto=True)
+    assert pipeline.applied == [("A", True)]
+    assert "Tailored resume 6/10. Not in your resume: Azure." in log_rows(sandbox)[0]["Notes"]
+
+
+# ---- a new master resume ---------------------------------------------------------------
+def new_resume(sandbox):
+    path = sandbox / "master_resume.txt"
+    path.write_text(path.read_text(encoding="utf-8") + "\nCERTIFICATIONS\nCKA\n", encoding="utf-8")
+
+
+def test_new_master_resume_rescores_the_queue_and_remakes_saved_pdfs(pipeline, sandbox):
+    pipeline.jobs = jobs("Retry", "Queued")
+    FakeTailor.scores = {"Retry": 9, "Queued": 6}
+    pipeline.results = {"Retry": ("ERROR", "Agent crashed")}
+    pipeline.run(auto=True, max_apps=1)
+    old_pdf, = [i["resume_pdf"] for i in main.load_pending()]
+    main.Path(old_pdf).write_bytes(b"old resume")
+
+    new_resume(sandbox)
+    pipeline.jobs, pipeline.results, pipeline.applied = [], {}, []
+    FakeTailor.scores = {"Retry": 7, "Queued": 10}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Queued", "Retry"]     # by their new scores
+    assert main.Path(old_pdf).read_bytes() != b"old resume"
+    assert main.load_queue() == main.load_pending() == []
+
+
+def test_unchanged_resume_keeps_scores_and_pdfs(pipeline, sandbox):
+    pipeline.jobs = jobs("Retry", "Queued")
+    pipeline.results = {"Retry": ("ERROR", "Agent crashed")}
+    pipeline.run(auto=True, max_apps=1)
+    pipeline.jobs, pipeline.results = [], {}
+    FakeTailor.fail_scoring = AssertionError("must not score again")
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Retry", "Retry", "Queued"]
+
+
+def test_finish_makes_a_new_resume_after_a_change_or_leaves_the_job_to_you(pipeline, sandbox, capsys):
+    pipeline.jobs = jobs("Wall")
+    pipeline.results = {"Wall": ("BLOCKED", "CAPTCHA")}
+    pipeline.run(auto=True)
+    pdf = main.load_unfinished_by_hand()[0]["resume_pdf"]
+    pdf.write_bytes(b"old resume")
+    new_resume(sandbox)
+    pipeline.results, pipeline.applied = {}, []
+    details = pdf.parent / "job.json"
+    saved = details.read_text()
+    details.unlink()                                  # logged before the job's text was saved
+    pipeline.run(finish=True)
+    assert pipeline.applied == [] and "Apply by hand" in capsys.readouterr().out
+    details.write_text(saved)
+    pipeline.run(finish=True)
+    assert pipeline.applied == [("Wall", False)] and pdf.read_bytes() != b"old resume"
+
+
+def test_job_you_submitted_by_hand_is_not_tried_again(tmp_path):
+    a, b = make_job(company="Aroha Technologies", url="https://x.com/1"), make_job(company="Acme", url="https://x.com/2")
+    for name in ("r.pdf", "c.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF")
+    main.remember_pending(a, 8, "", tmp_path / "r.pdf", tmp_path / "c.pdf", "")
+    main.save_queue([{"job_obj": j, "score": 7, "reasoning": "", "added": "2999-01-01 00:00"} for j in (a, b)])
+    assert main.mark_applied("nobody") == 0 and len(main.load_pending()) == 1
+    assert main.mark_applied("aroha") == 1 and main.mark_applied("aroha") == 1
+    assert main.load_pending() == [] and [i["job_obj"].company for i in main.load_queue()] == ["Acme"]
+    assert "https://x.com/1" in main.LOG_PATH.read_text() and "SUBMITTED" in main.LOG_PATH.read_text()
+
+
+def test_low_scores_are_applied_to_on_dice_only_but_never_junior_jobs(pipeline, sandbox):
+    dice = [make_job(company=c, url=f"https://www.dice.com/job-detail/{c}", apply_url="", site="dice") for c in ("Low", "Junior Co", "Mid")]
+    pipeline.jobs = jobs("Top", "Poor", "Junior Inc") + dice
+    FakeTailor.scores = {"Low": 2, "Junior Co": 6, "Mid": 6, "Top": 10, "Poor": 3, "Junior Inc": 9}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["Mid", "Low", "Top"]
+    skipped = {r["Company"]: r["Notes"] for r in log_rows(sandbox) if r["Status"] == "SKIPPED_LOW_SCORE"}
+    assert set(skipped) == {"Junior Co", "Poor", "Junior Inc"} and skipped["Junior Co"].startswith("Entry-level or low-paid")
+
+
+def dice_job(company, **kw):
+    return make_job(**{"company": company, "url": f"https://www.dice.com/job-detail/{company}", "apply_url": "", "site": "dice", **kw})
+
+
+def test_same_resume_run_sends_the_master_resume_to_dice_only_without_ai(pipeline, sandbox, monkeypatch):
+    seen = {}
+
+    async def fake_apply(job, profile, resume_pdf, cover_pdf, cover_text, **kw):
+        assert kw["form_only"] and kw["auto"] and cover_pdf is None and resume_pdf.is_file()
+        seen[job.company] = resume_pdf
+        return {"Odd": ("FORM_NOT_KNOWN", "x")}.get(job.company, ("SUBMITTED", "ok"))
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    FakeTailor.fail_scoring = FakeTailor.fail_tailoring = AssertionError("no AI in this run")
+    monkeypatch.setattr(main, "fetch_jobs", lambda cfg, log, dice_cfg=None: pipeline.jobs if cfg["sites"] == ["dice"] else [])
+    main.save_queue([{"job_obj": jobs("Indeed Co")[0], "score": 7, "reasoning": "", "added": "2999-01-01 00:00"},
+                     {"job_obj": dice_job("Waiting"), "score": 6, "reasoning": "", "added": "2999-01-01 00:00"}])
+    pipeline.jobs = [dice_job("A"), dice_job("Odd"), dice_job("Cheap", description="Pay: $60,000 - $75,000\n\nDevOps")]
+    assert pipeline.run(same_resume=True) == 0
+    assert list(seen) == ["Waiting", "A", "Odd"] and len(set(seen.values())) == 1
+    assert {i["job_obj"].company for i in main.load_queue()} == {"Indeed Co", "Odd"}   # for the next normal run
+    assert {r["Company"]: r["Status"] for r in log_rows(sandbox)} == {"Waiting": "SUBMITTED", "A": "SUBMITTED",
+                                                                      "Cheap": "SKIPPED_LOW_SCORE"}
+
+
+@pytest.mark.parametrize("status,tried", [("APPROVED_UNCONFIRMED", 3), ("LOGIN_REQUIRED", 1), ("RETRY_BROWSER", 3), ("BLOCKED", 5)])
+def test_same_resume_run_stops_when_something_is_wrong(pipeline, status, tried):
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"]
+    pipeline.results = dict.fromkeys("ABCDE", (status, "x"))
+    pipeline.run(same_resume=True)
+    assert len(pipeline.applied) == tried
+
+
+def test_auto_run_goes_on_when_the_browser_did_not_open_once(pipeline, sandbox):
+    pipeline.jobs = [dice_job(c) for c in "ABCDEF"]
+    pipeline.results = {c: ("RETRY_BROWSER", "slow") for c in "ACDE"}
+    assert pipeline.run(auto=True) == 2
+    assert [c for c, _ in pipeline.applied] == list("ABCDE")   # one failure is passed over, three in a row are not
+    assert {i["job_obj"].company for i in main.load_pending()} == set("ACDE")
+    assert [i["job_obj"].company for i in main.load_queue()] == ["F"]
+
+
+def test_auto_run_leaves_dice_alone_when_it_stops_confirming(pipeline, sandbox):
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"] + jobs("Indeed Co")
+    pipeline.results = dict.fromkeys("BCDE", ("APPROVED_UNCONFIRMED", "x"))
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["A", "B", "C", "D", "Indeed Co"]
+    assert [i["job_obj"].company for i in main.load_queue()] == ["E"]
+
+
+@pytest.fixture
+def waits(monkeypatch, sandbox):
+    """The pauses a run makes, without waiting."""
+    path = sandbox / "config.json"
+    path.write_text(path.read_text().replace('"minutes_between_applications": 0', '"minutes_between_applications": 4'))
+    seen, clock = [], [1000.0]
+
+    async def sleep(s):
+        seen.append(round(s))
+        clock[0] += s
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main.time, "time", lambda: clock[0])
+    return seen
+
+
+@pytest.mark.parametrize("mode", [{"auto": True}, {"same_resume": True}])
+def test_dice_applications_keep_their_distance(pipeline, waits, mode):
+    pipeline.jobs = [dice_job(c) for c in "ABC"]
+    assert pipeline.run(**mode) == 0
+    assert waits == [240, 240] and len(pipeline.applied) == 3
+
+
+def test_break_that_dice_asks_for_is_taken(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABCD"] + jobs("Indeed Co")
+    pipeline.results = {"B": ("DICE_BREAK", "x")}
+    pipeline.run(auto=True)
+    assert [c for c, _ in pipeline.applied] == ["A", "B", "Indeed Co"]
+    assert "B" not in {r["Company"] for r in log_rows(sandbox)}
+    main.RUN_COUNTS.clear()
+    pipeline.jobs, pipeline.results = [], {}
+    pipeline.run(auto=True)   # the next run sends the others
+    assert [c for c, _ in pipeline.applied][3:] == ["B", "C", "D"] and main.load_queue() == main.load_pending() == []
+
+
+def test_break_ends_the_same_resume_run(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"]
+    pipeline.results = {"B": ("DICE_BREAK", "x")}
+    assert pipeline.run(same_resume=True) == 0
+    assert [i["job_obj"].company for i in main.load_queue()] == ["B", "C"]
+
+
+def test_unconfirmed_job_that_did_not_go_through_is_queued_again(sandbox, monkeypatch):
+    monkeypatch.setattr(main, "full_description", lambda job: "text")
+    main.log_application(dice_job("Quantum"), 7, "APPROVED_UNCONFIRMED", "x")
+    main.log_application(dice_job("Acme"), 7, "SUBMITTED", "x")
+    assert main.mark_not_sent("acme") == 0 and main.mark_not_sent("quantum") == 1 and main.mark_not_sent("quantum") == 0
+    assert [(i["job_obj"].company, i["score"]) for i in main.load_queue()] == [("Quantum", None)]
+
+
+def test_browser_agent_comes_after_all_jobs_the_form_script_can_do(pipeline, sandbox, monkeypatch):
+    calls = []
+
+    async def fake_apply(job, *a, form_only=False, use_dice_form=True, **kw):
+        calls.append((job.company, "script" if form_only else "agent"))
+        if form_only and job.company == "Odd":
+            return "FORM_NOT_KNOWN", "x"
+        assert form_only or not (use_dice_form and main.is_dice(job))
+        return "SUBMITTED", "ok"
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    pipeline.jobs = jobs("Indeed Co") + [dice_job("Odd"), dice_job("A")]
+    FakeTailor.scores = {"Odd": 9, "A": 5, "Indeed Co": 10}
+    pipeline.run(auto=True)
+    assert calls == [("Odd", "script"), ("A", "script"), ("Odd", "agent"), ("Indeed Co", "agent")]
+    assert main.load_pending() == [] and len(log_rows(sandbox)) == 3
+
+
+def test_saved_jobs_that_need_the_agent_do_not_go_first_in_the_next_run(pipeline, sandbox, monkeypatch):
+    order = []
+
+    async def fake_apply(job, *a, form_only=False, **kw):
+        order.append((job.company, form_only))
+        return ("FORM_NOT_KNOWN", "x") if form_only and job.company == "Odd" else ("ERROR", "429 RESOURCE_EXHAUSTED") \
+            if job.company == "Odd" else ("SUBMITTED", "ok")
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    pipeline.jobs = [dice_job("Odd")]
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    pipeline.jobs = [dice_job("New")]
+    order.clear()
+    with pytest.raises(main.FatalAPIError):
+        pipeline.run(auto=True)
+    assert order == [("Odd", True), ("New", True), ("Odd", False)]   # the script's try costs no AI requests

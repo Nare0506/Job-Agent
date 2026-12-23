@@ -30,8 +30,10 @@ import fcntl
 import json
 import os
 import plistlib
+import signal
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -98,6 +100,9 @@ def due_slot(now: datetime, cfg: dict, state: dict) -> datetime | None:
 
 
 MAX_ATTEMPTS = 2
+SILENT_MINUTES = 30     # a run that writes nothing to its log for this long hangs
+MAX_RUN_HOURS = 5.75    # the next run is 6 hours later
+CHECK_SECONDS = 15
 
 
 def _may_run(entry: dict | None) -> bool:
@@ -106,7 +111,7 @@ def _may_run(entry: dict | None) -> bool:
     if entry is None:
         return True
     status = str(entry.get("status", ""))   # "exit -9": main.py was killed
-    return (status == "running" or status.startswith("exit -")) and entry.get("attempts", 1) < MAX_ATTEMPTS
+    return (status in {"running", "hung"} or status.startswith("exit -")) and entry.get("attempts", 1) < MAX_ATTEMPTS
 
 
 def unfinished_slots() -> list[str]:
@@ -131,6 +136,8 @@ def unfinished_slots() -> list[str]:
         elif entry.get("status") == "running":
             lines.append(f"The {slot:%H:%M} run on {slot:%b %d} is still going (started {entry.get('started', '')})." if going
                          else f"The {slot:%H:%M} run on {slot:%b %d} was cut off (started {entry.get('started', '')}).")
+        elif entry.get("status") == "hung":
+            lines.append(f"The {slot:%H:%M} run on {slot:%b %d} stopped responding and was ended.")
         elif str(entry.get("status", "")).startswith("exit -"):
             lines.append(f"The {slot:%H:%M} run on {slot:%b %d} was killed ({entry['status']}). Out of memory is the usual cause.")
     return lines
@@ -140,7 +147,43 @@ def _key(slot: datetime) -> str:
     return slot.strftime("%Y-%m-%d %H:%M")
 
 
-def run_slot(label: str, key: str | None = None) -> int:
+def _stop(proc) -> None:
+    """Ctrl+C twice (the first lets main.py finish its log, the second interrupts a blocked call), then kill."""
+    for sig in (signal.SIGINT, signal.SIGINT, signal.SIGKILL):
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=30)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+    proc.wait()
+
+
+def _run_main(args: list[str], log_file: Path) -> tuple[int, str]:
+    """Run main.py until it ends, hangs or takes too long. Returns (exit code, status for schedule_state.json)."""
+    with log_file.open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen([sys.executable, "-u", str(BASE_DIR / "main.py"), *args],
+                                cwd=BASE_DIR, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        started = time.time()
+        while True:
+            try:
+                code = proc.wait(timeout=CHECK_SECONDS)
+                return code, "ok" if code == 0 else f"exit {code}"
+            except subprocess.TimeoutExpired:
+                pass
+            if time.time() - log_file.stat().st_mtime > SILENT_MINUTES * 60:
+                status, why = "hung", f"nothing in the log for {SILENT_MINUTES} minutes"
+            elif time.time() - started > MAX_RUN_HOURS * 3600:
+                status, why = "too long", f"running for {MAX_RUN_HOURS} hours"
+            else:
+                continue
+            _stop(proc)
+            with log_file.open("a", encoding="utf-8") as f:
+                f.write(f"\nscheduler.py ended this run: {why}.\n")
+            return proc.returncode, status
+
+
+def run_slot(label: str, key: str | None = None, args: list[str] | None = None) -> int:
     """Run main.py (--auto, or --tailor-only --email) once, holding a lock so two runs never overlap."""
     LOG_DIR.mkdir(exist_ok=True)
     with LOCK_PATH.open("w") as lock:
@@ -158,16 +201,24 @@ def run_slot(label: str, key: str | None = None) -> int:
             _save_state(state)
         log_file = LOG_DIR / f"run_{datetime.now().strftime('%Y-%m-%d_%H%M')}.log"
         print(f"Starting the {label} run. Output: {log_file}")
-        with log_file.open("w", encoding="utf-8") as out:
-            proc = subprocess.run([sys.executable, "-u", str(BASE_DIR / "main.py"), *main_args(label)],
-                                  cwd=BASE_DIR, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        code, status = _run_main(args or main_args(label), log_file)
         if key:
             state = _load_state()
             state[key] = {**state.get(key, {}), "finished": datetime.now().isoformat(timespec="seconds"),
-                          "status": "ok" if proc.returncode == 0 else f"exit {proc.returncode}",
+                          "status": status,
                           "log": log_file.name}
             _save_state(state)
-        return proc.returncode
+        return code
+
+
+def run_once_at(when: str) -> int:
+    """Wait until HH:MM on this computer's clock (or start at once if that has passed today), then run
+    `main.py --same-resume` one time. It holds the same lock as the scheduled runs."""
+    start = datetime.combine(datetime.now().date(), datetime.strptime(when, "%H:%M").time())
+    print(f"Waiting until {start:%Y-%m-%d %H:%M}.", flush=True)
+    while (left := (start - datetime.now()).total_seconds()) > 0:
+        time.sleep(min(left, 30))
+    return run_slot(f"one-time {when}", args=["--same-resume", "--label", f"one-time {when}"])
 
 
 def tick() -> int:
@@ -256,7 +307,9 @@ def status() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Daily unattended runs of the job agent")
-    parser.add_argument("action", choices=["install", "uninstall", "status", "tick", "run-now"])
+    parser.add_argument("action", choices=["install", "uninstall", "status", "tick", "run-now", "same-resume"])
+    parser.add_argument("--at", default="", metavar="HH:MM",
+                        help="same-resume: wait until this time on this computer's clock")
     args = parser.parse_args()
     os.chdir(BASE_DIR)
     if args.action == "install":
@@ -267,6 +320,8 @@ def main() -> None:
         status()
     elif args.action == "tick":
         raise SystemExit(tick())
+    elif args.action == "same-resume":
+        raise SystemExit(run_once_at(args.at or datetime.now().strftime("%H:%M")))
     else:
         raise SystemExit(run_slot("manual"))
 

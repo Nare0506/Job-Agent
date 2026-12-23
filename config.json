@@ -16,7 +16,7 @@
       "linkedin",
       "dice"
     ],
-    "results_per_search": 15,
+    "results_per_search": 30,
     "hours_old": 24,
     "country_indeed": "USA",
     "is_remote": false
@@ -30,6 +30,8 @@
     "employer_types": [],
     "c2c_only": false,
     "c2c_include_unstated": false,
+    "min_match_score": 0,
+    "minutes_between_applications": 4,
     "skip_security_clearance": true,
     "skip_local_only": true,
     "easy_apply_only": false,
@@ -38,25 +40,28 @@
                            "openshift", "sre", "site reliability", "release engineer", "cloud"],
     "exclude_companies": [],
     "exclude_title_words": ["power platform", "project manager", "materials manager"],
-    "results_per_search": 25
+    "results_per_search": 100
   },
   "ai": {
     "provider": "gemini",
     "gemini_model": "gemini-3.8-flash",
     "gemini_fallback_models": [
       "gemini-3.6-flash",
-      "gemini-3.5-flash-lite"
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite"
     ],
     "gemini_scoring_models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
     "gemini_browser_model": "gemini-3.6-flash",
-    "gemini_browser_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "gemini_browser_fallback_models": ["gemini-3.5-flash-lite"],
     "gemini_paid_model": "gemini-3.5-flash-lite",
     "monthly_budget_usd": 10,
     "claude_model": "claude-opus-5-5",
     "seconds_between_calls": 6
   },
   "tailoring": {
-    "min_match_score": 7
+    "min_match_score": 5,
+    "target_resume_score": 8,
+    "max_revisions": 1
   },
   "applier": {
     "model": "claude-opus-5-5",
@@ -72,7 +77,8 @@
       "10:00"
     ],
     "catch_up_hours": 4,
-    "max_applications_per_run": 10,
+    "max_applications_per_run": 60,
+    "max_run_hours": 5,
     "mode": "apply"
   },
   "output": {

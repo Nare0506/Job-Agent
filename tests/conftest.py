@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import ai_costs  # noqa: E402
+import applier  # noqa: E402
 import answers  # noqa: E402
 import browser_profile  # noqa: E402
 import dashboard  # noqa: E402
@@ -62,7 +63,9 @@ def no_network(monkeypatch):
 @pytest.fixture(autouse=True)
 def sandbox(tmp_path, monkeypatch):
     """A copy of the project's config and example files in tmp_path, with every module's paths pointed there."""
-    shutil.copy(ROOT / "config.json", tmp_path / "config.json")
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    config["dice"]["minutes_between_applications"] = 0   # tests don't wait
+    (tmp_path / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     shutil.copy(ROOT / "master_resume.example.txt", tmp_path / "master_resume.txt")
     shutil.copy(ROOT / "candidate_profile.example.json", tmp_path / "candidate_profile.json")
 
@@ -70,9 +73,11 @@ def sandbox(tmp_path, monkeypatch):
         monkeypatch.setattr(mod, "BASE_DIR", tmp_path)
     monkeypatch.setattr(ai_costs, "USAGE_PATH", tmp_path / "ai_usage.csv")
     monkeypatch.setattr(ai_costs, "current_job", "")
+    monkeypatch.setattr(applier, "STARTED_PATH", tmp_path / "submit_started.json")
     monkeypatch.setattr(main, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(main, "LOG_PATH", tmp_path / "applications_log.csv")
     monkeypatch.setattr(main, "PENDING_PATH", tmp_path / "pending_applications.json")
+    monkeypatch.setattr(main, "QUEUE_PATH", tmp_path / "job_queue.json")
     monkeypatch.setattr(main, "RUNS_PATH", tmp_path / "runs_log.csv")
     monkeypatch.setattr(answers, "SAVED_PATH", tmp_path / "saved_answers.json")
     monkeypatch.setattr(answers, "ANSWERS_LOG", tmp_path / "answers_log.csv")
@@ -90,6 +95,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduler, "PLIST_PATH", tmp_path / "LaunchAgents" / "com.jobhunter.daily.plist")
     # main.py keeps per-run counters in module globals.
     main.RUN_COUNTS.clear()
+    main.LAST_DICE.clear()
     main.RUN_SUBMITTED.clear()
     main.RUN_TAILORED.clear()
     return tmp_path

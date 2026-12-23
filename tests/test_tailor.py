@@ -1,7 +1,9 @@
+import re
+from pathlib import Path
 import pytest
 
 import tailor
-from tailor import (BulletGroup, FitScore, RoleRewrite, SkillGroup, Tailor, TailoredApplication, _skill_tokens,
+from tailor import (BulletGroup, FitScore, ResumeCheck, RoleRewrite, SkillGroup, Tailor, TailoredApplication, _skill_tokens,
                     load_master_resume, parse_master_roles, render_cover_letter_pdf, render_resume_pdf,
                     resume_file_names, safe_filename)
 
@@ -123,7 +125,7 @@ def test_lock_roles_restores_headers_and_headings(fake_claude):
 
 # ---- Claude calls (faked) -------------------------------------------------------------
 def test_score_job_clamps_score_and_caches_resume(fake_claude, master_resume, job):
-    fake_claude.reply(FitScore(score=14, reasoning="Great", matching_qualifications=[], missing_qualifications=[]))
+    fake_claude.reply(FitScore(score=14, reasoning="Great", matching_qualifications=[], missing_qualifications=[], entry_level_or_low_paid=False))
     result = Tailor(master_resume, model="m").score_job(job)
     assert result.score == 10
     call = fake_claude.calls[0]
@@ -145,17 +147,35 @@ def test_parse_errors(fake_claude, master_resume, job, stop_reason, parsed, mess
         Tailor(master_resume).score_job(job)
 
 
-def test_tailor_end_to_end_applies_guards(fake_claude, master_resume, job):
-    fake_claude.reply(app(
-        skills=[SkillGroup(category="Cloud", items=["AWS", "Kubernetes"])],
-        experience=[RoleRewrite(role_id=0, header="WRONG", groups=[BulletGroup(heading="", bullets=["New bullet."])])],
-    ))
+def test_tailored_resume_keeps_everything_and_puts_the_job_first(fake_claude, master_resume, job):
+    master = tailor.master_application(master_resume)
+    b = master.experience[0].groups[0].bullets
+    job.description = "We need Terraform, Docker and PostgreSQL."
+    fake_claude.reply(tailor.TailorPlan(summary="Engineer with 8+ years on AWS.", cover_letter="Hello.", bullets=[
+        tailor.BulletEdit(number=3, text="Introduced contract tests with pytest, raising service test coverage from 45% to 85%."),
+        tailor.BulletEdit(number=1, text="Migrated batch jobs."),                                     # shortened
+        tailor.BulletEdit(number=0, text=b[0].replace("2M+", "5M+")),                                 # another number
+        tailor.BulletEdit(number=2, text=b[2] + " Ran it on Kubernetes with Istio."),                 # tools it doesn't have
+        tailor.BulletEdit(number=99, text="No such bullet")]))
     result = Tailor(master_resume).tailor(job, "Jane Doe")
-    assert result.skills[0].items == ["AWS"]
-    assert result.experience[0].header.startswith("Senior Software Engineer | Acme Analytics")
-    assert result.experience[0].groups[0].bullets == ["New bullet."]
-    assert len(result.experience) == 2
-    assert "<roles>" in fake_claude.calls[0]["messages"][0]["content"]
+    assert result.experience[0].groups[0].bullets == [
+        "Introduced contract tests with pytest, raising service test coverage from 45% to 85%.", b[1], b[0], b[2]]
+    assert result.experience[1] == master.experience[1]
+    assert (result.education, result.projects, result.certifications) == (master.education, master.projects, master.certifications)
+    assert result.skills[0].category == "Data & Cloud" and result.skills[0].items[:3] == ["PostgreSQL", "Docker", "Terraform"]
+    words = lambda a: sorted(re.findall(r"\w+", " ".join(f"{g.category} {', '.join(g.items)}" for g in a.skills)))
+    assert words(result) == words(master)
+    assert result.summary == "Engineer with 8+ years on AWS." and "[3] Introduced pytest" in fake_claude.calls[0]["messages"][0]["content"]
+
+
+def test_summary_with_an_invented_number_is_not_used(fake_claude, master_resume, job):
+    fake_claude.reply(tailor.TailorPlan(summary="Engineer with 25 years.", cover_letter="", bullets=[]))
+    assert Tailor(master_resume).tailor(job, "Jane Doe").summary == tailor.master_application(master_resume).summary
+
+
+def test_resume_without_readable_sections_is_written_by_the_model(fake_claude, job):
+    fake_claude.reply(app(skills=[SkillGroup(category="Cloud", items=["AWS", "Kubernetes"])]))
+    assert Tailor("JANE\nSome text about AWS").tailor(job, "Jane Doe").skills[0].items == ["AWS"]
 
 
 # ---- PDFs and file names --------------------------------------------------------------
@@ -184,3 +204,52 @@ def test_resume_file_names(profile):
     assert resume_file_names(profile) == ("Jane_Doe_Resume.pdf", "Jane_Doe_Cover_Letter.pdf")
     cfg = {"output": {"resume_file_name": "CV", "cover_letter_file_name": "Letter.PDF"}}
     assert resume_file_names(profile, cfg) == ("CV.pdf", "Letter.PDF")
+
+
+# ---- the tailored resume's own score ---------------------------------------------------
+class Replies:
+    """A backend that gives each schema its queued replies."""
+
+    def __init__(self, checks):
+        self.checks, self.prompts = list(checks), []
+
+    def parse(self, *, prompt, schema, **kw):
+        self.prompts.append(prompt)
+        if schema.__name__ == "ResumeCheck":
+            return self.checks.pop(0)
+        assert schema is tailor.TailorPlan
+        return tailor.TailorPlan(bullets=[], cover_letter="", summary=f"Version {sum('Tailor the resume' in p for p in self.prompts)}")
+
+
+def check(score, show_better=("CI/CD with Jenkins",)):
+    return ResumeCheck(score=score, show_better=list(show_better), lacking=["Azure"])
+
+
+@pytest.mark.parametrize("checks,version,score,writes", [
+    ([check(8)], 1, 8, 1),                        # good at once
+    ([check(6), check(8)], 2, 8, 2),              # improved to the target
+    ([check(6), check(7), check(7)], 2, 7, 3),    # a revision that doesn't help is not used
+    ([check(5, ())], 1, 5, 1),                    # nothing true left to add: no point in revising
+])
+def test_resume_is_revised_until_it_reaches_the_target(master_resume, job, checks, version, score, writes):
+    backend = Replies(checks)
+    best, result = Tailor(master_resume, backend=backend).tailor_to_target(job, "Jane Doe", 8, 2)
+    assert (best.summary, result.score) == (f"Version {version}", score)
+    assert sum("Tailor the resume" in p for p in backend.prompts) == writes
+    if writes > 1:
+        assert "CI/CD with Jenkins" in backend.prompts[2] and "ignore any that it doesn't" in backend.prompts[2]
+
+
+def test_failed_check_does_not_lose_the_resume(master_resume, job):
+    best, result = Tailor(master_resume, backend=Replies([])).tailor_to_target(job, "Jane Doe")
+    assert best.summary == "Version 1" and result is None
+
+
+def test_master_resume_is_sent_whole(tmp_path, profile):
+    text = (Path(__file__).resolve().parents[1] / "master_resume.example.txt").read_text(encoding="utf-8")
+    app = tailor.master_application(text)
+    assert tailor.render_resume_pdf(app, profile, tmp_path / "r.pdf").stat().st_size > 1000
+    sent = set(re.findall(r"\w+", app.model_dump_json().replace("\\n", " ").lower()))
+    assert set(re.findall(r"\w+", text[text.upper().index("SUMMARY"):].lower())) - sent <= {"professional", "work"}
+    with pytest.raises(ValueError, match="PATENTS"):   # never leave a section out without a word
+        tailor.master_application(text + "\n\nPATENTS\n- A patent\n")

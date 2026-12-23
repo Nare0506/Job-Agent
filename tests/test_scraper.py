@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 import scraper
+from conftest import make_job
 from scraper import Job, _clean, _row_to_job, fetch_jobs, job_identity, load_processed
 
 SEARCH = {"search_terms": ["DevOps Engineer"], "locations": ["United States"], "sites": ["indeed", "linkedin"],
@@ -132,3 +133,25 @@ def test_unrelated_titles_from_every_board_are_left_out_before_scoring(sandbox, 
     monkeypatch.setattr(scraper, "scrape_jobs", lambda **kw: pd.DataFrame(rows))
     jobs = fetch_jobs(SEARCH, sandbox / "applications_log.csv", {"title_must_contain": ["devops"]})
     assert [j.title for j in jobs] == ["Senior DevOps Engineer"]
+
+
+def test_dice_jobs_skipped_under_the_old_cutoff_come_back_once(sandbox):
+    log = sandbox / "applications_log.csv"
+    low = {"Title": "T", "Status": "SKIPPED_LOW_SCORE", "Match Score": "3"}
+    write_log(log, [{"URL": "https://www.dice.com/job-detail/1", "Company": "A", **low},
+                    {"URL": "https://www.dice.com/job-detail/2", "Company": "B", **low, "Notes": "Entry-level or low-paid: x"},
+                    {"URL": "https://www.indeed.com/3", "Company": "C", **low}])
+    left = {"https://www.dice.com/job-detail/2", "https://www.indeed.com/3"}
+    assert load_processed(log, 0)[0] == left
+    assert len(load_processed(log, 4)[0]) == len(load_processed(log)[0]) == 3
+
+
+@pytest.mark.parametrize("title,text,junior", [
+    ("Junior DevOps Engineer", "", True), ("DevOps Engineer", "Pay: $35 - $40 per hour\n\nx", True),
+    ("DevOps Engineer", "Pay: USD 70,000.00 - 80,000.00 per year\n\nx", True), ("DevOps Engineer", "Pay: $70k-$80k\n\nx", True),
+    ("DevOps Engineer", "Pay: $70k - $110k\n\nx", False), ("DevOps Engineer", "Pay: $60/hr\n\nx", False),
+    ("DevOps Engineer", "Pay: Depends on Experience\n\nx", False), ("DevOps Engineer", "Mentor junior engineers, 10-12 years", False),
+    ("DevOps Engineer", "This is an entry-level position", True), ("DevOps Engineer", "Needs 0-2 years", True),
+    ("Internal Platform Engineer", "Pay: $1\n\nx", False)])
+def test_junior_and_low_paid_jobs(title, text, junior):
+    assert bool(scraper.junior_reason(make_job(title=title, description=text))) is junior
