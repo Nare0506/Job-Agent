@@ -370,6 +370,7 @@ each one, and for a good fit makes a tailored resume and a short email. Read the
 - **Your details** (location, work authorization, rate, availability) go into an email only when the posting asks for them, as you typed them.
 - **Send automatically** can be switched on after you have sent one email yourself. Drafts with a warning still wait for you.
 - When the free AI limit is used up, pasted postings wait, and the schedule tries them again.
+- When your resume or profile changes, waiting drafts are brought up to date, and an outdated one is never sent.
 - Emails go out through the mailbox in `.env` that sends the reports. To use another one, set `RECRUITER_EMAIL_USER` and
   `RECRUITER_EMAIL_PASSWORD` (a Gmail App Password). Replies go to the email address on your profile.
 - Optional in `config.json`: `"recruiters": {"min_match_score": 7, "daily_cap": 15, "seconds_between_emails": 60}`.

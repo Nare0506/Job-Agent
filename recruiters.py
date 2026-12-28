@@ -14,6 +14,7 @@ Rules that hold in both modes
 * At most "daily_cap" emails in any 24 hours.
 * Automatic sending leaves a draft for you when the posting came from a job alert, states a limit (visa, local candidates, interview in
   person...), asks for a detail you haven't filled in, or names an employer from your resume.
+* A draft made before your resume or profile changed is never sent. It is made again first.
 * The email says nothing about visa, location, rate or availability except what you typed under "Your details".
 
     python recruiters.py work              # read, score, write (and send, if automatic sending is on)
@@ -27,6 +28,7 @@ RECRUITER_EMAIL_USER and RECRUITER_EMAIL_PASSWORD (a Gmail App Password).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -114,6 +116,25 @@ def _update(item_id: str, **values) -> None:
 
 def _json(name: str) -> dict:
     return json.loads((BASE_DIR / name).read_text(encoding="utf-8"))
+
+
+class StaleDraft(ValueError):
+    """The resume or profile changed after this draft was made."""
+
+
+def _made_from(profile: dict) -> str:
+    """"<resume>-<contact details>": changes when a draft must be made again. The lines above SUMMARY hold only contact details."""
+    path = next((p for p in (BASE_DIR / "master_resume.json", BASE_DIR / "master_resume.txt") if p.exists()), None)
+    text = path.read_text(encoding="utf-8") if path else ""
+    text = " ".join((text.partition("\nSUMMARY\n")[2] or text).split())
+    short = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()[:12]
+    return f"{short(text)}-{short(json.dumps(profile['personal'], sort_keys=True))}"
+
+
+def _stale(data: dict) -> list[dict]:
+    ready = [i for i in data["items"] if i["status"] == "READY"]
+    now = _made_from(_json("candidate_profile.json")) if ready else ""
+    return [i for i in ready if i.get("made_from") != now]
 
 
 def settings() -> dict:
@@ -248,6 +269,8 @@ def send(item_id: str, by: str = "you") -> None:
         item = _find(data, item_id)
         if item["status"] != "READY":
             raise ValueError("This draft was already sent or put aside.")
+        if item.get("made_from") != _made_from(profile):
+            raise StaleDraft("Your resume or profile changed after this draft was made, so it is being made again. Try again in a few minutes.")
         if by == "auto" and (not data["auto"] or item["checks"]):
             raise ValueError("Automatic sending is off for this one.")
         if other := duplicate_of(data, item, MAYBE_SENT):
@@ -364,12 +387,16 @@ def checks_for(item: dict, details: dict, roles: list) -> list[str]:
 
 def compose(text: str, item: dict, details: dict, profile: dict) -> str:
     """Greeting, the AI's text, the details that the posting asks for (only as you typed them), signature."""
-    p = profile["personal"]
     parts = [f"Hi {item['contact'].split()[0]}," if item["contact"] else "Hello,", text.strip()]
     if rows := [f"{DETAILS[k]}: {details[k]}" for k in item["asks_for"] if details.get(k)]:
         parts.append("\n".join(rows))
-    parts.append("\n".join(x for x in (SIGN_OFF, p["full_name"], p.get("phone"), p.get("email"), p.get("linkedin_url")) if x))
+    parts.append(signature(profile))
     return "\n\n".join(parts)
+
+
+def signature(profile: dict) -> str:
+    p = profile["personal"]
+    return "\n".join(x for x in (SIGN_OFF, p["full_name"], p.get("phone"), p.get("email"), p.get("linkedin_url")) if x)
 
 
 def safe_text(text: str, item: dict, master: str) -> str:
@@ -391,18 +418,55 @@ def _job(item: dict):
 
 def make_draft(item: dict, tailor, plan, details: dict, profile: dict, config: dict) -> dict:
     """Render the resume and put the email together. Returns the item's new values."""
+    bullets = _master_bullets(tailor)
+    kept = {"summary": plan.summary, "email": plan.cover_letter,
+            "bullets": [{"original": bullets[b.number], "text": b.text} for b in plan.bullets if 0 <= b.number < len(bullets)]}
+    where = f" ({item['location']})" if item["location"] else ""
+    return {"status": "READY", "resume_pdf": render(item, tailor, plan, profile, config), "note": "", "plan": kept, "made_from": _made_from(profile),
+            "checks": checks_for(item, details, tailor.roles), "subject": f"{item['title']}{where} - {profile['personal']['full_name']}",
+            "body": compose(safe_text(plan.cover_letter, item, tailor.master_resume), item, details, profile)}
+
+
+def _master_bullets(tailor) -> list[str]:
+    return [b for role in tailor.master.experience for group in role.groups for b in group.bullets]
+
+
+def _plan(kept: dict, tailor):
+    from tailor import BulletEdit, TailorPlan
+
+    numbers = {b: n for n, b in enumerate(_master_bullets(tailor))}
+    return TailorPlan(summary=kept["summary"], cover_letter=kept["email"],
+                      bullets=[BulletEdit(number=numbers[b["original"]], text=b["text"]) for b in kept["bullets"] if b["original"] in numbers])
+
+
+def render(item: dict, tailor, plan, profile: dict, config: dict) -> str:
+    """Make the resume. Returns its path under output/."""
     from tailor import render_resume_pdf, resume_file_names, safe_filename
 
-    job = _job(item)
-    app = tailor._apply_plan(plan, job)
+    app = tailor._apply_plan(plan, _job(item))
     folder = safe_filename(datetime.now().strftime("%Y-%m-%d"), "Recruiter", item["title"])[:60] + "_" + item["id"]
     path = BASE_DIR / "output" / folder / resume_file_names(profile, config)[0]
     path.parent.mkdir(parents=True, exist_ok=True)
     render_resume_pdf(app, profile, path)
-    where = f" ({item['location']})" if item["location"] else ""
-    return {"status": "READY", "resume_pdf": f"{folder}/{path.name}", "note": "", "checks": checks_for(item, details, tailor.roles),
-            "subject": f"{item['title']}{where} - {profile['personal']['full_name']}",
-            "body": compose(safe_text(plan.cover_letter, item, tailor.master_resume), item, details, profile)}
+    return f"{folder}/{path.name}"
+
+
+def remake(item: dict, tailor, profile: dict, config: dict) -> None:
+    """Bring a draft up to date after your resume or profile changed. New contact details need no AI, and your changes to the
+    text stay. A resume with other contents, or a draft without its plan, goes through the AI again."""
+    now = _made_from(profile)
+    if item.get("plan") and item.get("made_from", now).split("-")[0] == now.split("-")[0]:
+        body = item["body"]
+        if SIGN_OFF in body:
+            body = body.rpartition(SIGN_OFF)[0] + signature(profile)
+        new = {"resume_pdf": render(item, tailor, _plan(item["plan"], tailor), profile, config), "made_from": now, "body": body}
+        old = {"plan": item["plan"]}
+    else:
+        new, old = {"status": "READ", "tries": 0}, {}
+    with change() as data:
+        current = _find(data, item["id"])
+        if current["status"] == "READY":   # you may have put it aside in the meantime
+            current.update(**new, **old)
 
 
 def prepare(item: dict, tailor, data: dict, profile: dict, config: dict) -> dict:
@@ -447,7 +511,7 @@ def work_waiting() -> bool:
     """For the schedule: is there something to do, and is it time to try?"""
     data = load()
     todo = any(i["status"] in OPEN for i in data["items"]) and data["retry_after"] <= datetime.now().strftime(TIME)
-    return todo or bool(_sendable(data))
+    return todo or bool(_sendable(data)) or bool(_stale(data))
 
 
 def _sendable(data: dict) -> list[str]:
@@ -456,11 +520,26 @@ def _sendable(data: dict) -> list[str]:
     return [i["id"] for i in data["items"] if i["status"] == "READY" and not i["checks"] and not i.get("note")]
 
 
+def _offline_tailor():
+    """For everything that needs the master resume but no AI."""
+    from tailor import Tailor, load_master_resume
+
+    tailor = Tailor(load_master_resume(BASE_DIR), backend=object())
+    if tailor.master is None:
+        raise SystemExit("The master resume could not be read. Nothing was changed.")
+    return tailor
+
+
 def _work() -> int:
     from llm import FatalAIError, make_backend, make_scoring_backend
     from tailor import Tailor, load_master_resume
 
     code, tailor = 0, None
+    if stale := _stale(load()):
+        config, profile = _json("config.json"), _json("candidate_profile.json")
+        for item in stale:
+            remake(item, _offline_tailor(), profile, config)
+        print(f"Your resume or profile changed: {len(stale)} draft(s) are made again.", flush=True)
     while item := next((i for i in load()["items"] if i["status"] in OPEN), None):
         try:
             if tailor is None:
@@ -514,28 +593,27 @@ def _work() -> int:
 # Drafts written elsewhere, and the report
 # --------------------------------------------------------------------------------------
 def import_batch(path: Path) -> int:
-    """Add ready drafts. The resumes are made here, from this computer's master resume and profile. Nothing is sent."""
-    from tailor import BulletEdit, Tailor, TailorPlan, load_master_resume
-
+    """Add ready drafts. The resumes are made here, from this computer's master resume and profile. Nothing is sent.
+    A draft that is already in the list and still waits for you is only brought up to date."""
     config, profile = _json("config.json"), _json("candidate_profile.json")
-    tailor = Tailor(load_master_resume(BASE_DIR), backend=object())
-    if tailor.master is None:
-        raise SystemExit("The master resume could not be read. Nothing was added.")
-    numbers = {b: n for n, b in enumerate(b for r in tailor.master.experience for g in r.groups for b in g.bullets)}
+    tailor = _offline_tailor()
     added = 0
     for draft in json.loads(path.read_text(encoding="utf-8")):
         item = {**{k: draft[k] for k in ("text", "title", "company", "location", "contact", "email", "limits", "asks_for", "score", "reasoning")},
                 "id": secrets.token_hex(6), "added": datetime.now().strftime(TIME), "outside_us": False}
         data = load()
-        if duplicate_of(data, item):
+        plan = {"summary": draft["summary"], "email": draft["body"], "bullets": draft["bullets"]} if "summary" in draft else None
+        if other := duplicate_of(data, item):
+            if plan and other["status"] == "READY" and other["title"] == item["title"]:
+                remake({"plan": plan, **other}, tailor, profile, config)
+                print(f"Up to date: {item['title']}")
+                continue
             print(f"Already in the list: {item['title']}")
             continue
         if draft.get("status", "READY") != "READY":
             item.update(status=draft["status"], note=draft["reasoning"])
         else:
-            bullets = [BulletEdit(number=numbers[b["original"]], text=b["text"]) for b in draft["bullets"] if b["original"] in numbers]
-            plan = TailorPlan(summary=draft["summary"], bullets=bullets, cover_letter=draft["body"])
-            item.update(make_draft(item, tailor, plan, data["details"], profile, config))
+            item.update(make_draft(item, tailor, _plan(plan, tailor), data["details"], profile, config))
         with change() as data:
             data["items"].append(item)
         added += 1

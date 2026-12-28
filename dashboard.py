@@ -512,6 +512,8 @@ def api_recruiters_action(action: str):
         elif action != "retry":
             abort(404)
     except (OSError, ValueError) as exc:
+        if isinstance(exc, recruiters.StaleDraft):
+            _start_recruiter_work()
         return jsonify({"error": str(exc)}), 409
     if action in {"paste", "prepare", "retry"} or (action == "auto" and body.get("on") is True):
         _start_work("recruiters")
