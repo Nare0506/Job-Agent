@@ -7,16 +7,18 @@
 #   jobastra-share off | on                take the page off the internet, or put it back
 #   jobastra-share status                  is it on?
 #
-# How it works: every 2 minutes export.py copies the safe parts of the job logs to
-# /var/www/jobastra-share. Caddy, a web server, serves that one folder with a password. No code of
-# the job agent runs behind the page, so it has no controls to reach. The dashboard stays on
-# 127.0.0.1. fail2ban blocks an address for an hour after 10 wrong passwords. Nothing in the job-agent folder is changed, so git pull and the schedule are unaffected.
+# How it works: every minute export.py makes a view-only copy of the live dashboard, with an allow-list
+# of its data, in /var/www/jobastra-share. Changes to the dashboard show up there by themselves after a
+# git pull. Caddy, a web server, serves that one folder with a password. No code of the job agent runs
+# behind the page, so it has no controls to reach. The dashboard stays on 127.0.0.1. fail2ban blocks an
+# address for an hour after 10 wrong passwords. Nothing in the job-agent folder is changed.
 set -euo pipefail
 
 LIB=/opt/jobastra-share
 WEB=/var/www/jobastra-share
 CONF=/etc/caddy/jobastra.caddyfile
 LOGIN=friend
+AGENT_DIR="${AGENT_DIR:-$HOME/job-agent}"
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 APT=(sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq)
@@ -32,11 +34,15 @@ public_ip() {
 
 # Two addresses for the same page: the IP address itself, and a name that points to it (sslip.io),
 # in case a certificate for one of them can't be issued. Only port 443 is used.
-write_conf() {  # write_conf IP PASSWORD
+write_conf() {  # write_conf IP PASSWORD, or write_conf IP "" to keep the password
   local hash
   # A light hash keeps strangers' login attempts from slowing down the job agent. Guessing is
   # stopped by fail2ban (see limit_guessing), and only root and Caddy can read the hash.
-  hash=$(printf '%s\n' "$2" | caddy hash-password --algorithm bcrypt --bcrypt-cost 10)
+  if [ -n "$2" ]; then
+    hash=$(printf '%s\n' "$2" | caddy hash-password --algorithm bcrypt --bcrypt-cost 10)
+  else
+    hash=$(sudo awk -v login="$LOGIN" '$1 == login { print $2; exit }' "$CONF")
+  fi
   [[ "$hash" == '$2'* ]] || die "couldn't prepare the password."
   sudo install -m 640 -o root -g caddy /dev/null "$CONF"
   sudo tee "$CONF" >/dev/null <<CADDY
@@ -56,9 +62,10 @@ https://$1, https://${1//./-}.sslip.io {
 		}
 	}
 	log
+	encode gzip
 	header {
 		Cache-Control "no-store"
-		Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 		Referrer-Policy "no-referrer"
 		X-Content-Type-Options "nosniff"
 		X-Robots-Tag "noindex, nofollow"
@@ -70,7 +77,7 @@ https://$1, https://${1//./-}.sslip.io {
 	root * ${WEB}
 	@page {
 		method GET HEAD
-		path / /index.html /data.json /icon.svg
+		path / /index.html /data.json /static/*
 	}
 	handle @page {
 		file_server
@@ -183,14 +190,46 @@ put_files() {
   sudo install -d -m 755 "$LIB"
   sudo install -d -m 755 -o "$(id -un)" "$WEB"
   sudo install -m 644 "$src/export.py" "$LIB/export.py"
-  sudo install -m 644 "$src/index.html" "$src/icon.svg" "$WEB/"
   sudo install -m 755 "${BASH_SOURCE[0]}" /usr/local/bin/jobastra-share
 }
 
-refresh_page() {
+refresh_page() {  # the newest exporter, its schedule, and a first copy of the dashboard
   put_files
-  sudo systemctl start jobastra-share.service || die "couldn't read your job results (sudo journalctl -u jobastra-share)."
-  grep -q '"portal"' "$WEB/data.json" || die "the new data wasn't written."
+  sudo tee /etc/systemd/system/jobastra-share.service >/dev/null <<UNIT
+[Unit]
+Description=JobAstra: update the view-only results page
+
+[Service]
+Type=oneshot
+User=$(id -un)
+WorkingDirectory=${AGENT_DIR}
+ExecStart=${AGENT_DIR}/.venv/bin/python -I ${LIB}/export.py ${AGENT_DIR} ${WEB}
+TimeoutStartSec=120
+Nice=19
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=${WEB}
+UNIT
+  sudo tee /etc/systemd/system/jobastra-share.timer >/dev/null <<UNIT
+[Unit]
+Description=JobAstra: update the view-only results page every minute
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl start jobastra-share.service || {
+    sudo journalctl -u jobastra-share -n 8 --no-pager -o cat >&2 || true
+    die "couldn't copy the dashboard to the page."
+  }
+  sudo test -s "$WEB/index.html" && grep -q '"api"' "$WEB/data.json" || die "the page wasn't written."
 }
 
 change_password() {
@@ -206,10 +245,25 @@ change_password() {
 }
 
 update_page() {
+  local ip
   [ -f "$CONF" ] || die "the page isn't installed yet. Use install instead of update."
+  ip=$(public_ip)
   refresh_page
+  [ -f /etc/fail2ban/jail.d/jobastra-share.local ] || limit_guessing
+  sudo cp -p "$CONF" "$CONF.before"
+  write_conf "$ip" ""
+  if ! sudo caddy validate --config "$CONF" --adapter caddyfile >/dev/null 2>&1; then
+    sudo mv "$CONF.before" "$CONF"
+    die "the web server settings aren't valid, so the old ones stay."
+  fi
+  sudo rm -f "$CONF.before" "$WEB/icon.svg"
   if systemctl is-active --quiet caddy; then
-    echo "UPDATED. The link, username and password are the same as before."
+    sudo systemctl enable jobastra-share.timer >/dev/null 2>&1
+    sudo systemctl restart jobastra-share.timer
+    sudo systemctl restart caddy
+    sleep 2
+    systemctl is-active --quiet caddy || die "the web server didn't start again."
+    echo "UPDATED. The page now follows your dashboard by itself. The link, username and password are the same as before."
   else
     echo "UPDATED, but the page is off. Turn it on with: jobastra-share on"
   fi
@@ -217,7 +271,6 @@ update_page() {
 
 install_all() {
   local ip pw
-  AGENT_DIR="${AGENT_DIR:-$HOME/job-agent}"
   [ "$(id -u)" -ne 0 ] || die "run this as your normal user, not root."
   [ -f "$AGENT_DIR/main.py" ] || die "there is no job agent in $AGENT_DIR."
   if ! systemctl is-active --quiet caddy && sudo ss -Hltn 'sport = :443' | grep -q .; then
@@ -239,34 +292,7 @@ install_all() {
   fi
 
   say "Setting up the page"
-  put_files
-  sudo tee /etc/systemd/system/jobastra-share.service >/dev/null <<UNIT
-[Unit]
-Description=JobAstra: update the view-only results page
-
-[Service]
-Type=oneshot
-User=$(id -un)
-ExecStart=/usr/bin/python3 -I ${LIB}/export.py ${AGENT_DIR} ${WEB}/data.json
-Nice=19
-NoNewPrivileges=yes
-PrivateNetwork=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=${WEB}
-UNIT
-  sudo tee /etc/systemd/system/jobastra-share.timer >/dev/null <<UNIT
-[Unit]
-Description=JobAstra: update the view-only results page every 2 minutes
-
-[Timer]
-OnBootSec=1min
-OnUnitActiveSec=2min
-
-[Install]
-WantedBy=timers.target
-UNIT
+  refresh_page
   # The page may use a little of the server and can't see your files.
   sudo install -d -m 755 /etc/systemd/system/caddy.service.d
   sudo tee /etc/systemd/system/caddy.service.d/jobastra.conf >/dev/null <<UNIT
@@ -281,7 +307,6 @@ Restart=on-failure
 RestartSec=10
 UNIT
   sudo systemctl daemon-reload
-  sudo systemctl start jobastra-share.service || die "couldn't read your job results (sudo journalctl -u jobastra-share)."
   sudo systemctl enable --now jobastra-share.timer >/dev/null 2>&1
   limit_guessing
   pw=$(new_password)
