@@ -244,7 +244,7 @@ def test_a_damaged_store_stops_everything(sandbox):
 
 def test_dashboard_actions(ai, outbox, monkeypatch):
     started = []
-    monkeypatch.setattr(dashboard, "_start_recruiter_work", lambda: started.append(1))
+    monkeypatch.setattr(dashboard, "_start_work", lambda name: started.append(1))
     client, auth = dashboard.app.test_client(), {"X-Dashboard-Token": dashboard.TOKEN}
     assert client.post("/api/recruiters/paste", json={"text": PASTE}).status_code == 403
     assert client.post("/api/recruiters/paste", json={"text": PASTE}, headers=auth).status_code == 200 and started == [1]

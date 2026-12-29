@@ -41,6 +41,7 @@ job-agent/
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
 ├── recruiters.py            # Pasted postings: tailored resume + email to the recruiter
+├── alerts.py                # One daily job list from the job alerts in your mailbox
 ├── templates/dashboard.html # Dashboard page
 ├── static/                  # JobAstra logo and app icon
 ├── config.json              # Search terms, locations, score threshold, models
@@ -374,6 +375,29 @@ each one, and for a good fit makes a tailored resume and a short email. Read the
 - Optional in `config.json`: `"recruiters": {"min_match_score": 7, "daily_cap": 15, "seconds_between_emails": 60}`.
 
 Everything is kept in `recruiters.json`, which stays out of Git. `main.py --report` and the emailed report list what was sent.
+
+## Today's job list, from your job alerts
+
+LinkedIn, Indeed, Monster and ZipRecruiter don't allow bots, so the agent never opens them. They do email you job alerts, and
+`alerts.py` turns those into one list a day.
+
+1. Create a daily job alert on each site, sent to the mailbox in `.env` (the dashboard links to a search on each one).
+2. In the dashboard, press **Turn on and read my job alerts**. Until then, no alert is read.
+
+Every day at 7:00 AM Phoenix time the agent reads the new alerts, leaves out repeats, jobs you applied to and jobs that wait for a Dice
+run, scores the rest, makes a tailored resume for the 10 best and emails you the list. In the dashboard, **Open job + download resume**
+does both, and **Applied** logs it in `applications_log.csv`, so that no run applies to that job again.
+
+- It reads the mailbox without changing it, looks at the sender and subject of mail from the four sites, and opens only job alerts.
+- Alerts often hold only a title, a company and a place. The resume is then fitted to those, unless the same job is on Dice, whose
+  official search service gives the description. Paste the description into the job to get a closer resume and a cover letter.
+- It uses free Flash-Lite models only, at most 60 requests in 24 hours, and never the paid key.
+- When an alert asks for resumes by email, a draft appears under **Email recruiters**. It always waits for you.
+- `python alerts.py check` counts the alert emails per site, without AI. If the alerts go to another Gmail address than your reports, run
+  `python alerts.py mailbox` in the terminal.
+- Optional in `config.json`: `"alerts": {"time": "07:00", "timezone": "America/Phoenix", "resumes_per_day": 10, "min_match_score": 6, "max_ai_requests": 60}`.
+
+Everything is kept in `alerts.json`, which stays out of Git.
 
 ## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
 
