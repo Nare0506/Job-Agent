@@ -123,7 +123,8 @@ def test_same_role_is_never_emailed_twice(ai, outbox):
     assert draft(ai)["status"] == "DUPLICATE"
     assert draft(ai, title="Cloud Engineer")["status"] == "DUPLICATE"   # the same text under another title
     with recruiters.change() as data:
-        data["items"][-1].update(status="READY", resume_pdf=data["items"][0]["resume_pdf"], subject="x", body="y", checks=[])
+        data["items"][-1].update(status="READY", resume_pdf=data["items"][0]["resume_pdf"], subject="x", body="y", checks=[],
+                                 made_from=data["items"][0]["made_from"])
     with pytest.raises(ValueError, match="already emailed"):
         recruiters.send(items()[-1]["id"])
     assert len(outbox) == 1
@@ -234,6 +235,54 @@ def test_import_makes_drafts_once(sandbox, ai, master_resume):
     assert items()[0]["status"] == "READY" and "Hello from me." in items()[0]["body"] and ai.calls == []
 
 
+def new_profile(sandbox, **personal):
+    path = sandbox / "candidate_profile.json"
+    profile = json.loads(path.read_text())
+    profile["personal"].update(personal)
+    path.write_text(json.dumps(profile))
+
+
+def test_new_contact_details_reach_waiting_drafts_without_ai(ai, outbox, sandbox):
+    item = draft(ai)
+    recruiters.edit(item["id"], "My subject", item["body"].replace("Hi Amy", "Dear Amy"))
+    pdf = sandbox / "output" / item["resume_pdf"]
+    before, asked = pdf.read_bytes(), len(ai.calls)
+    assert recruiters.work_waiting() is False
+    new_profile(sandbox, linkedin_url="https://www.linkedin.com/in/new-address")
+    with pytest.raises(recruiters.StaleDraft):
+        recruiters.send(item["id"])
+    assert outbox == [] and items()[0]["status"] == "READY" and recruiters.work_waiting() is True
+    recruiters.work()
+    now = items()[0]
+    assert now["body"].endswith("/in/new-address") and "janedoe" not in now["body"] and now["body"].startswith("Dear Amy") and now["subject"] == "My subject"
+    assert pdf.read_bytes() != before and len(ai.calls) == asked and recruiters.work_waiting() is False
+    recruiters.send(item["id"])
+    assert len(outbox) == 1
+
+
+def test_a_changed_resume_makes_the_draft_again(ai, sandbox):
+    draft(ai)
+    path = sandbox / "master_resume.txt"
+    path.write_text(path.read_text().replace("EDUCATION", "- One more true thing.\n\nEDUCATION"))
+    ai.email = "A new email text. My resume is attached."
+    recruiters.work()
+    assert "A new email text." in items()[0]["body"] and items()[0]["status"] == "READY"
+
+
+def test_import_updates_drafts_from_before(sandbox, ai):
+    entry = {"text": PASTE, "title": "DevOps Engineer", "company": "Agency", "location": "", "contact": "Amy", "email": "amy@agency.com", "limits": [],
+             "asks_for": [], "score": 8, "reasoning": "Fits", "summary": "DevOps engineer.", "body": "Hello from me.", "bullets": []}
+    (sandbox / "batch.json").write_text(json.dumps([entry]))
+    recruiters.import_batch(sandbox / "batch.json")
+    with recruiters.change() as data:   # as the first version saved them
+        del data["items"][0]["plan"], data["items"][0]["made_from"]
+    new_profile(sandbox, linkedin_url="https://www.linkedin.com/in/new-address")
+    assert recruiters.import_batch(sandbox / "batch.json") == 0
+    recruiters.work()
+    item, = items()
+    assert "Hello from me." in item["body"] and item["body"].endswith("/in/new-address") and item["plan"] and ai.calls == []
+
+
 def test_a_damaged_store_stops_everything(sandbox):
     (sandbox / "recruiters.json").write_text("{")
     with pytest.raises(ValueError):
@@ -244,7 +293,7 @@ def test_a_damaged_store_stops_everything(sandbox):
 
 def test_dashboard_actions(ai, outbox, monkeypatch):
     started = []
-    monkeypatch.setattr(dashboard, "_start_recruiter_work", lambda: started.append(1))
+    monkeypatch.setattr(dashboard, "_start_work", lambda name: started.append(1))
     client, auth = dashboard.app.test_client(), {"X-Dashboard-Token": dashboard.TOKEN}
     assert client.post("/api/recruiters/paste", json={"text": PASTE}).status_code == 403
     assert client.post("/api/recruiters/paste", json={"text": PASTE}, headers=auth).status_code == 200 and started == [1]
@@ -255,6 +304,17 @@ def test_dashboard_actions(ai, outbox, monkeypatch):
     assert r.status_code == 200 and outbox[0]["Subject"] == "My subject" and "My text" in outbox[0].get_body(("plain",)).get_content()
     assert client.post("/api/recruiters/send", json={"id": "nope", "subject": "a", "body": "b"}, headers=auth).status_code == 409
     assert client.post("/api/recruiters/nope", json={}, headers=auth).status_code == 404
+
+
+def test_send_on_an_outdated_draft_makes_it_again(ai, outbox, sandbox, monkeypatch):
+    started = []
+    monkeypatch.setattr(dashboard, "_start_work", lambda *a: started.append(a))
+    item = draft(ai)
+    new_profile(sandbox, linkedin_url="https://www.linkedin.com/in/new-address")
+    r = dashboard.app.test_client().post("/api/recruiters/send", json={"id": item["id"], "subject": "s", "body": item["body"]},
+                                         headers={"X-Dashboard-Token": dashboard.TOKEN})
+    assert r.status_code == 409 and "being made again" in r.get_json()["error"]
+    assert started == [("recruiters",)] and outbox == []
 
 
 def test_deliver_tells_refused_from_unknown(monkeypatch):
