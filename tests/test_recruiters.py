@@ -306,6 +306,17 @@ def test_dashboard_actions(ai, outbox, monkeypatch):
     assert client.post("/api/recruiters/nope", json={}, headers=auth).status_code == 404
 
 
+def test_send_on_an_outdated_draft_makes_it_again(ai, outbox, sandbox, monkeypatch):
+    started = []
+    monkeypatch.setattr(dashboard, "_start_work", lambda *a: started.append(a))
+    item = draft(ai)
+    new_profile(sandbox, linkedin_url="https://www.linkedin.com/in/new-address")
+    r = dashboard.app.test_client().post("/api/recruiters/send", json={"id": item["id"], "subject": "s", "body": item["body"]},
+                                         headers={"X-Dashboard-Token": dashboard.TOKEN})
+    assert r.status_code == 409 and "being made again" in r.get_json()["error"]
+    assert started == [("recruiters",)] and outbox == []
+
+
 def test_deliver_tells_refused_from_unknown(monkeypatch):
     class SMTP:
         fail = None
