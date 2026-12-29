@@ -45,9 +45,10 @@ from dotenv import load_dotenv
 
 import ai_costs
 import dice
+import recruiters
 import sites
 from answers import fingerprint
-from browser_profile import free_profile
+from browser_profile import close_profile_browser, free_profile
 from llm import FatalAIError, ai_busy, ai_config, browser_model, browser_models, make_backend, make_scoring_backend
 import scraper
 from scraper import Job, fetch_jobs
@@ -56,9 +57,9 @@ from tailor import (RESUME_FORMAT, Tailor, load_master_resume, master_applicatio
 from terminal import ask
 
 try:
-    from applier import RETRY_BROWSER, apply_to_job
+    from applier import AGENT_SAYS_SENT, RETRY_BROWSER, apply_to_job
 except ImportError:  # browser-use isn't installed (a tailor-only server install)
-    RETRY_BROWSER, apply_to_job = "RETRY_BROWSER", None
+    AGENT_SAYS_SENT, RETRY_BROWSER, apply_to_job = "The browser agent says", "RETRY_BROWSER", None
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "output"
@@ -434,8 +435,8 @@ def is_dice(job: Job) -> bool:
 
 
 def dice_waits() -> bool:
-    """Dice asked for a break, or stopped confirming: leave its jobs for the next run."""
-    return bool(RUN_COUNTS["_dice_break"]) or RUN_COUNTS["_unconfirmed"] >= MAX_UNCONFIRMED
+    """Dice asked for a break or a login, or stopped confirming: leave its jobs for the next run."""
+    return bool(RUN_COUNTS["_dice_break"] or RUN_COUNTS["_dice_signed_out"]) or RUN_COUNTS["_unconfirmed"] >= MAX_UNCONFIRMED
 
 
 LAST_DICE: list[float] = []   # when this run last sent an application on Dice
@@ -469,6 +470,12 @@ def skips_site(job: Job, config: dict) -> str:
     return sites.apply_yourself(job.url, job.apply_url)
 
 
+def hands_over_dice(config: dict) -> bool:
+    """config.json "applier"."dice_submit": "auto" (default), or "hand_over": the agent never opens Dice's site, and you
+    send the applications yourself. Dice's terms don't allow robots that it hasn't approved."""
+    return config["applier"].get("dice_submit", "auto") == "hand_over"
+
+
 def log_skipped_site(job: Job, score: int | str | None, board: str) -> None:
     RUN_COUNTS[f"_only_on_{board}"] += 1
     log_application(job, "" if score is None else score, SKIPPED_SITE,
@@ -493,7 +500,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         forget_pending(job)
         log_skipped_site(job, score, board)
         return False
-    if board := sites.apply_yourself(job.url, job.apply_url):
+    if board := sites.apply_yourself(job.url, job.apply_url) or ("Dice" if is_dice(job) and hands_over_dice(config) else ""):
         notes = f"Resume ready. Apply on {board} yourself: {job.apply_url or job.url}"
         print(f"   {notes}")
         forget_pending(job)
@@ -537,6 +544,12 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"], needs_agent=True)
         print("   The browser agent tries this one after the other Dice jobs.")
         return False
+    if args.auto and is_dice(job) and status == "LOGIN_REQUIRED" and notes.startswith("Dice asks you to log in"):
+        # The same would happen to every other Dice job, so they all wait until you have signed in.
+        remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
+        RUN_COUNTS["_dice_signed_out"] = 1
+        print("   Dice signed the agent out. Its jobs wait for the next run.")
+        return False
     if status == "DICE_BREAK":
         remember_pending(job, score, reasoning, resume_pdf, cover_pdf, cover_text, config["_full_print"])
         RUN_COUNTS["_dice_break"] = 1
@@ -568,7 +581,7 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
         raise StopRun(f"The browser could not be opened, so nothing was sent.\n{notes}\n"
                       "This job and its PDFs are saved and will be tried again first on the next run.", code=2)
     RUN_COUNTS["_not_opened"] = 0
-    if is_dice(job):
+    if is_dice(job) and not notes.startswith(AGENT_SAYS_SENT):   # that one says nothing about Dice's Submit
         RUN_COUNTS["_unconfirmed"] = RUN_COUNTS["_unconfirmed"] + 1 if status == "APPROVED_UNCONFIRMED" else 0
         if args.auto and RUN_COUNTS["_unconfirmed"] == MAX_UNCONFIRMED:
             print(f"   Dice did not confirm {MAX_UNCONFIRMED} applications in a row. Its other jobs wait for the next run.")
@@ -593,9 +606,10 @@ async def apply_step(job: Job, score: int, reasoning: str, resume_pdf: Path, cov
 class Scorer:
     """Scores jobs one by one, logs the poor matches, and stops the run when the AI itself is failing."""
 
-    def __init__(self, tailor: Tailor, min_score: int, dice_min_score: int | None = None):
+    def __init__(self, tailor: Tailor, min_score: int, dice_min_score: int | None = None, extra_min_score: int | None = None):
         self.tailor, self.min_score, self.failures = tailor, min_score, 0
         self.dice_min_score = min_score if dice_min_score is None else dice_min_score
+        self.extra_min_score = min_score if extra_min_score is None else extra_min_score
 
     def score(self, job: Job, label: str):
         """The FitScore of a job worth applying to, or None (then it is logged)."""
@@ -621,6 +635,9 @@ class Scorer:
         if fit.entry_level_or_low_paid:
             print(f"   Skipped: {scraper.JUNIOR_NOTE.lower()} job")
             log_application(job, fit.score, "SKIPPED_LOW_SCORE", f"{scraper.JUNIOR_NOTE}: {fit.reasoning}")
+            return None
+        if job.extra and fit.score < self.extra_min_score:
+            log_application(job, fit.score, "SKIPPED_LOW_SCORE", f"{scraper.EXTRA_NOTE}: {fit.reasoning}")
             return None
         if fit.score < (self.dice_min_score if sites.site_key(job.url, job.site) == "dice" else self.min_score):
             log_application(job, fit.score, "SKIPPED_LOW_SCORE", fit.reasoning)
@@ -707,13 +724,13 @@ async def run_same_resume(args: argparse.Namespace, config: dict, profile: dict)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     fresh = [i["job_obj"] for i in load_pending() if on_dice(i["job_obj"])]
     names = {j.identity for j in [*(i["job_obj"] for i in queue), *fresh] if j.identity}
-    found = fetch_jobs({**config["search"], "sites": ["dice"]}, LOG_PATH, config.get("dice"))
+    found = fetch_jobs({**config["search"], "sites": ["dice"]}, LOG_PATH, {**config.get("dice", {}), "extra_search_terms": []})
     RUN_COUNTS["_new"] = len(found)
     fresh += [j for j in found if j.identity not in names]
     queue += [{"job_obj": j, "score": None, "reasoning": "", "added": now} for j in fresh if j.key not in known]
     save_queue(queue)
 
-    todo = [i for i in queue if on_dice(i["job_obj"])]
+    todo = [i for i in queue if on_dice(i["job_obj"]) and not i["job_obj"].extra]   # an extra job must be scored first
     most, applied, unconfirmed, not_opened, left = args.max_apps or 100, 0, 0, 0, 0
     print(f"{len(todo)} Dice job(s) to apply to.")
     for n, item in enumerate(todo, 1):
@@ -792,6 +809,8 @@ async def run(args: argparse.Namespace) -> int:
                 raise StopRun(busy, code=2)
             if args.finish:
                 return await finish_jobs(args, config, profile, tailor)
+            if args.same_resume and hands_over_dice(config):
+                raise StopRun('This run would apply on Dice, but config.json has "dice_submit": "hand_over".', code=2)
             if args.same_resume:
                 return await run_same_resume(args, config, profile)
 
@@ -839,7 +858,8 @@ async def run(args: argparse.Namespace) -> int:
             print("No new jobs found. Try broader search terms or a larger hours_old in config.json.")
             return 0
 
-        scorer = Scorer(tailor, min_score, config.get("dice", {}).get("min_match_score"))
+        dice_rules = config.get("dice", {})
+        scorer = Scorer(tailor, min_score, dice_rules.get("min_match_score"), dice_rules.get("extra_min_match_score"))
         if args.auto and not args.dry_run:
             # Nobody is waiting: score everything first, then apply to the best matches first. A job that isn't
             # reached stays in the queue for the next run.
@@ -847,7 +867,10 @@ async def run(args: argparse.Namespace) -> int:
                       for j in jobs]
             save_queue(queue)
             limit: FatalAPIError | None = None
-            unscored = [i for i in queue if i["score"] is None]
+            # The extra searches come after everything else, and only some per run, so that they leave AI requests
+            # for the resumes. The rest stay in the queue.
+            unscored = [i for i in queue if i["score"] is None and not i["job_obj"].extra]
+            unscored += [i for i in queue if i["score"] is None and i["job_obj"].extra][:int(dice_rules.get("extra_max_per_run", 40))]
             for n, item in enumerate(unscored, 1):
                 try:
                     fit = scorer.score(item["job_obj"], f"[scoring {n}/{len(unscored)}]")
@@ -983,10 +1006,72 @@ def record_run(args: argparse.Namespace, started: datetime, result: str) -> dict
     return row
 
 
+SYNC_SECONDS = 300
+SYNC_LATEST_HOURS = 5.25   # the scheduler ends a run after 5.75 hours, and the report must still go out
+
+
+def sync_dice_after_run(started: datetime) -> list[str]:
+    """Compare the log with your applied jobs on Dice, in a process of its own. Returns lines for the email.
+    It must never cost the run its result or its report, so every failure is only a line."""
+    waiting = {r["URL"]: r for r in latest_rows() if r.get("Status") == "APPROVED_UNCONFIRMED" and "dice.com/" in (r.get("URL") or "")}
+    if not (LAST_DICE or waiting) or RUN_COUNTS["_dice_signed_out"]:
+        return []
+    if datetime.now() - started > timedelta(hours=SYNC_LATEST_HOURS):
+        return ["Dice was not checked after this run, because the run took too long."]
+    try:
+        if hands_over_dice(load_json("config.json")):
+            return []
+    except Exception as exc:
+        logger.warning("Dice sync: config.json could not be read (%s)", type(exc).__name__)
+        return []
+    asked = datetime.now().strftime("%Y-%m-%d %H:%M")
+    print("\nChecking the applications against your list on Dice...", flush=True)
+    failed = "Your list on Dice could not be read after this run. The applications above are not affected."
+    try:
+        done = subprocess.run([sys.executable, "-u", str(BASE_DIR / "portals.py"), "sync", "--portal", "dice"], cwd=BASE_DIR,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SYNC_SECONDS)
+        print(done.stdout, flush=True)
+        state = json.loads((BASE_DIR / "portal_sync_state.json").read_text(encoding="utf-8"))["dice"]
+        if done.returncode or state["last_sync"] < asked:
+            return [failed]
+        if state["result"] == "login_required":
+            return ["DICE HAS SIGNED YOU OUT. Click \"Log in to Dice\" in the dashboard before the next run."]
+        if state["result"] != "applied_jobs":
+            return [failed]
+        confirmed = {r["URL"] for r in latest_rows() if r.get("URL") in waiting and r.get("Status") == "SUBMITTED"}
+        for url in confirmed:
+            if (waiting[url].get("Date") or "") >= started.strftime("%Y-%m-%d %H:%M"):   # from this run
+                RUN_COUNTS["APPROVED_UNCONFIRMED"] -= 1
+                RUN_COUNTS["SUBMITTED"] += 1
+        for item in RUN_TAILORED:
+            if item["job"].url in confirmed and item["status"] == "APPROVED_UNCONFIRMED":
+                item["status"] = "SUBMITTED"
+        # Counts what any sync has seen, so a list that was read only in part doesn't look like lost applications.
+        from portals import load_apps, unseen_on_dice
+        lines = [f"{sum(r['Portal'] == 'dice' for r in load_apps())} applications confirmed on your Dice account so far."]
+        if unseen := sum((r.get("Date") or "") >= started.strftime("%Y-%m-%d %H:%M") for _, r in unseen_on_dice()):
+            lines.append(f"{unseen} from this run not seen on Dice's list yet. This alone doesn't mean they failed.")
+        if confirmed:
+            lines.append(f"{len(confirmed)} unconfirmed application(s) went through: Dice lists them.")
+        recent = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d %H:%M")   # Dice takes closed jobs off the list
+        if left := sum(url not in confirmed and (r.get("Date") or "") >= recent for url, r in waiting.items()):
+            lines.append(f"{left} unconfirmed application(s) from the last 2 days are not on Dice's list. Look for them in My Jobs on Dice.")
+        return lines
+    except (Exception, KeyboardInterrupt) as exc:
+        logger.warning("Dice sync: %s", type(exc).__name__)
+        try:
+            close_profile_browser()   # or the next run finds the profile in use
+        except Exception:
+            pass
+        return [failed]
+
+
 def left_out_lines() -> list[str]:
     """What this run did not apply to, and why, for the email."""
     c = RUN_COUNTS
-    lines = [f"{c[k]} can only be sent inside {k.removeprefix('_only_on_')}, which doesn't allow bots"
+    lines = ["DICE SIGNED YOU OUT, so nothing more was sent there. Click \"Log in to Dice\" in the dashboard; the jobs are saved."] \
+        if c["_dice_signed_out"] else []
+    lines += [f"{c[k]} can only be sent inside {k.removeprefix('_only_on_')}, which doesn't allow bots"
              for k in sorted(c) if k.startswith("_only_on_") and c[k]]
     if c["_junior"]:
         lines.append(f"{c['_junior']} entry-level or low-paid")
@@ -1050,6 +1135,10 @@ def report(days: int = 7) -> None:
             print(f"   {line}")
     if skipped := sum(1 for r in latest_rows() if r.get("Status") == SKIPPED_SITE and (r.get("Date") or "")[:10] == today):
         print(f"\nLeft out today, because they can only be sent inside LinkedIn, Indeed or Monster: {skipped}")
+    if lines := recruiters.report_lines():
+        print("\nRecruiters, last 24 hours:")
+        for line in lines:
+            print(f"   {line}")
     print(f"\nLast {days} days:")
     print("   Date         Submitted  Needs you")
     for n in range(days):
@@ -1143,10 +1232,11 @@ def main() -> None:
         code = 2
         print(f"\nSTOPPED: {exc}\nThe remaining jobs were not logged, so they will be tried again on the next run.")
     finally:
+        checked = sync_dice_after_run(started) if (args.auto or args.same_resume) and result != "interrupted" else []
         row = record_run(args, started, result)
         if args.email:
             from mailer import email_results
-            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines())
+            email_results(RUN_TAILORED, row, result, profile_name(), left_out_lines(), checked, recruiters.report_lines())
         if args.auto:
             notify(f"JobAstra {row['Label']} run",
                    f"{row['Submitted']} submitted, {row['Needs You']} need you" + ("" if result == "ok" else f" ({result[:60]})"))

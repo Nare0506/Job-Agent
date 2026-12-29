@@ -36,9 +36,11 @@ job-agent/
 ├── gemini_browser.py        # Gemini for the browser agent: waits when it's overloaded, then switches model
 ├── answers.py               # Decides answers to application questions; reads emailed codes
 ├── scheduler.py             # Daily unattended runs (launchd on macOS)
+├── dice_applied.py          # Read your applied jobs on Dice, without AI
 ├── portals.py               # Log in to job sites once, then sync your submitted applications
 ├── browser_profile.py       # The saved browser profile shared by login, sync and applier
 ├── dashboard.py             # Local web dashboard (jobs, PDFs, runs with live output)
+├── recruiters.py            # Pasted postings: tailored resume + email to the recruiter
 ├── templates/dashboard.html # Dashboard page
 ├── static/                  # JobAstra logo and app icon
 ├── config.json              # Search terms, locations, score threshold, models
@@ -105,6 +107,7 @@ Dice is searched when `"dice"` is in `search.sites`. It uses Dice's free public 
 | `employer_types` | `Direct Hire`, `Recruiter`, `Other`. Empty = all |
 | `c2c_only` | `true` = only jobs tagged Third Party or whose text offers C2C; "W2 only" and "No C2C" jobs are skipped |
 | `c2c_include_unstated` | With `c2c_only`: `true` = also keep contract jobs that don't say whether they take C2C ("W2 only" and "No C2C" are still skipped) |
+| `extra_search_terms` | broader searches, run after the others. Their jobs need `extra_min_match_score` (default: `tailoring.min_match_score`) and Dice's own form, and at most `extra_max_per_run` (40) are scored per run, after all other jobs. `extra_exclude_title_words` leaves out titles for these searches only. `"extra_searches": false` switches them off |
 | `min_match_score` | the lowest match score that still gets an application on Dice; `0` = apply to every job that passes the title rules. Without it, `tailoring.min_match_score` counts. Entry-level jobs and jobs that pay at most $80,000 a year or $40 an hour are always left out |
 | `minutes_between_applications` | pause between two applications on Dice in unattended runs. If Dice says "Take a short break from applying", its other jobs wait for the next run |
 | `skip_security_clearance`, `skip_local_only` | `true` = skip jobs whose text asks for a clearance, or for local candidates only |
@@ -125,6 +128,9 @@ prohibit robots and data mining (https://www.monster.com/inside/terms-of-use), s
 
 - **Indeed** is searched without your account. When a job links to the employer's own site, the agent applies there.
 - **Monster** is not searched.
+- **Dice:** its [terms](https://www.dice.com/about/terms-and-conditions) (8.2) don't allow robots that Dice hasn't approved, and it can
+  close an account at any time. With `"dice_submit": "hand_over"` under `applier` in `config.json`, the agent never opens Dice's site: it finds
+  jobs through Dice's official search service, makes the resume, and emails you the link to send it yourself. The default is `"auto"`.
 - **Jobs that can only be sent inside one of these sites** follow `applier.site_only_jobs` in `config.json`:
   - `"skip"` (default): left out before any AI request and logged as `SKIPPED_SITE`. LinkedIn isn't searched, because
     the search gives no employer link for its jobs.
@@ -352,6 +358,23 @@ It listens on 127.0.0.1 only, and every action needs a per-launch token, so othe
 and other websites can't start runs or answer prompts. Quitting the dashboard (Ctrl+C) stops
 any run it started.
 
+## Email recruiters
+
+For postings that ask for a resume by email. Paste one or more into **Email recruiters** on the dashboard. The agent splits them, scores
+each one, and for a good fit makes a tailored resume and a short email. Read the draft, change it if you like, and press **Send**.
+
+- It only writes to addresses in the posting you pasted, never twice for the same role, and at most 15 times in 24 hours.
+- A warning on a draft means that you should look first: the posting limits who can apply (visa, local candidates, interview in person), asks
+  for a detail that you haven't filled in, or names an employer from your resume.
+- **Your details** (location, work authorization, rate, availability) go into an email only when the posting asks for them, as you typed them.
+- **Send automatically** can be switched on after you have sent one email yourself. Drafts with a warning still wait for you.
+- When the free AI limit is used up, pasted postings wait, and the schedule tries them again.
+- Emails go out through the mailbox in `.env` that sends the reports. To use another one, set `RECRUITER_EMAIL_USER` and
+  `RECRUITER_EMAIL_PASSWORD` (a Gmail App Password). Replies go to the email address on your profile.
+- Optional in `config.json`: `"recruiters": {"min_match_score": 7, "daily_cap": 15, "seconds_between_emails": 60}`.
+
+Everything is kept in `recruiters.json`, which stays out of Git. `main.py --report` and the emailed report list what was sent.
+
 ## Your applications on LinkedIn, Indeed, Dice, Monster and ZipRecruiter
 
 JobAstra can show every application you've submitted on those five sites, in one table.
@@ -359,10 +382,10 @@ JobAstra can show every application you've submitted on those five sites, in one
 **1. Log in once.**
 
 ```bash
-python portals.py login        # or click "Log in to job sites" in the dashboard
+python portals.py login        # or click "Log in to Dice" in the dashboard
 ```
 
-A Chrome window opens with Dice's sign-in page (`--portal linkedin` opens another site's). It's a separate Chrome
+A Chrome window opens with Dice's sign-in page. It's a separate Chrome
 profile kept in `browser_profile/` (git-ignored), so your normal Chrome is untouched. Sign in
 to each site yourself, including any 2-step codes, and tick "Keep me signed in". The agent
 never sees or stores your passwords; the sites only leave their usual login cookies in that
@@ -374,12 +397,16 @@ running and still holding the profile.
 
 ```bash
 python portals.py sync                     # or click "Sync now" in the dashboard
-python portals.py sync --portal linkedin   # one site only
+python portals.py check                    # is Dice still signed in? (no AI request)
 python portals.py list                     # print what's been synced
 ```
 
-Sync reads **Dice only** unless you name another site, because LinkedIn, Indeed and Monster prohibit bots and can restrict
-your account; the dashboard asks before it opens one of the others. A Chrome window opens on the same profile and visits
+After every unattended run that sent something on Dice, the agent also reads your applied jobs there by itself, without
+AI requests (`dice_applied.py`). Applications marked `APPROVED_UNCONFIRMED` that Dice lists become `SUBMITTED`, and the
+email says what was found. If the check fails, the run and its email are not affected.
+
+Login and sync open **Dice only**: the other sites can lock an account that a program or a server signs in to. If Dice
+signs the agent out, a run keeps its Dice jobs for the next run and the email says so. A Chrome window opens on the same profile and visits
 the applied jobs page. Claude
 reads the page text and returns company, title, location, date applied, status and link,
 saved to `portal_applications.csv`. Each row must appear in the page text (made-up rows are

@@ -714,3 +714,62 @@ def test_email_says_what_was_left_out_and_why(pipeline, sandbox):
     assert "1 entry-level or low-paid" in lines and "1 below your match score" in lines
     row = main.record_run(args(auto=True), main.datetime.now(), "ok")
     assert (row["Tailored"], row["Submitted"]) == (1, 1)
+
+
+def test_dice_jobs_wait_when_dice_signed_the_agent_out(pipeline, sandbox, waits):
+    pipeline.jobs = [dice_job(c) for c in "ABC"] + jobs("Site")
+    pipeline.results = {"A": ("LOGIN_REQUIRED", "Dice asks you to log in. Log in to Dice again")}
+    assert pipeline.run(auto=True) == 0
+    assert [c for c, _ in pipeline.applied] == ["A", "Site"]
+    assert [i["job_obj"].company for i in main.load_pending()] == ["A"] and len(main.load_queue()) == 2
+    assert main.left_out_lines()[0].startswith("DICE SIGNED YOU OUT")
+    assert {r["Company"] for r in log_rows(sandbox)} == {"Site"}
+
+
+def test_agents_own_reports_do_not_stop_the_dice_jobs(pipeline, sandbox, monkeypatch):
+    async def fake_apply(job, *a, **kw):
+        return "APPROVED_UNCONFIRMED", f"{main.AGENT_SAYS_SENT} ok"
+
+    monkeypatch.setattr(main, "apply_to_job", fake_apply)
+    monkeypatch.setattr(main.asyncio, "sleep", lambda s: __import__("asyncio").wait_for(_nothing(), 1))
+    pipeline.jobs = [dice_job(c) for c in "ABCDE"]
+    pipeline.run(auto=True, max_apps=5)
+    assert len(log_rows(sandbox)) == 5 and not main.dice_waits()
+
+
+async def _nothing():
+    pass
+
+
+def test_extra_dice_searches_need_a_good_score_and_are_scored_last(pipeline, sandbox, monkeypatch):
+    monkeypatch.setattr(main.asyncio, "sleep", lambda s: __import__("asyncio").wait_for(_nothing(), 1))
+    config = json.loads((sandbox / "config.json").read_text())
+    config["dice"] = {"min_match_score": 0, "extra_min_match_score": 5, "extra_max_per_run": 2}
+    (sandbox / "config.json").write_text(json.dumps(config))
+    pipeline.jobs = [dice_job("Bad", extra=True), dice_job("Good", extra=True), dice_job("Later", extra=True), dice_job("Usual")]
+    FakeTailor.scores = {"Bad": 3, "Good": 9, "Usual": 2}
+    pipeline.run(auto=True, max_apps=5)
+    assert [c for c, _ in pipeline.applied] == ["Good", "Usual"]   # best first, and the usual rule still sends a low score
+    assert [r["Company"] for r in log_rows(sandbox)][0] == "Bad"
+    assert [(i["job_obj"].company, i["job_obj"].extra) for i in main.load_queue()] == [("Later", True)]
+    assert "https://www.dice.com/job-detail/bad" in main.scraper.load_processed(main.LOG_PATH, 0)[0]   # not scored again
+
+
+def test_same_resume_run_leaves_extra_jobs_out(pipeline, sandbox, monkeypatch):
+    main.save_queue([{"job_obj": dice_job("Extra", extra=True), "score": None, "reasoning": "", "added": "2999-01-01 00:00"}])
+    assert pipeline.run(same_resume=True) == 0
+    assert pipeline.applied == [] and len(main.load_queue()) == 1
+
+
+def test_dice_jobs_can_be_handed_over_without_opening_dice(pipeline, sandbox, monkeypatch):
+    config = json.loads((sandbox / "config.json").read_text())
+    config["applier"]["dice_submit"] = "hand_over"
+    (sandbox / "config.json").write_text(json.dumps(config))
+    pipeline.jobs = [dice_job("A"), *jobs("Own")]
+    pipeline.run(auto=True, max_apps=5)
+    assert [c for c, _ in pipeline.applied] == ["Own"]
+    assert {r["Company"]: r["Status"] for r in log_rows(sandbox)} == {"A": "APPLY_YOURSELF", "Own": "SUBMITTED"}
+    monkeypatch.setattr(main.subprocess, "run", lambda *a, **k: pytest.fail("Dice must not be opened"))
+    main.LAST_DICE.append(1.0)
+    assert main.sync_dice_after_run(main.datetime.now()) == []
+    assert pipeline.run(same_resume=True) == 2 and len(pipeline.applied) == 1

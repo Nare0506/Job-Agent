@@ -39,5 +39,11 @@ schedule_state.json
 schedule.lock
 logs/
 
+# Recruiter postings, drafts and who was emailed
+recruiters.json
+recruiters.tmp
+recruiters.lock
+recruiters_work.lock
+
 # Tests
 .pytest_cache/

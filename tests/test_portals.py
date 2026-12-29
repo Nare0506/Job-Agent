@@ -18,7 +18,7 @@ def test_load_settings_defaults_and_overrides(sandbox):
     assert s["enabled"] == ["dice"]
     assert s["max_pages"] == 1
     assert s["sites"]["dice"]["steps"] == [{"goto": "https://www.dice.com/applied"}]
-    assert portals.PORTALS["dice"]["steps"][0] == {"goto": "https://www.dice.com/"}  # defaults untouched
+    assert portals.PORTALS["dice"]["steps"][0] == {"goto": portals.DICE_JOBS_URL}  # defaults untouched
 
 
 def test_every_built_in_click_is_navigation_not_an_action():
@@ -153,5 +153,23 @@ def test_login_done_closes_the_window(sandbox, monkeypatch):
     assert proc.returncode == 0 and "Closing the login window" in out
 
 
-def test_only_dice_is_opened_unless_you_name_a_site():
+def test_only_dice_is_ever_opened(monkeypatch, capsys):
     assert portals.default_sites(portals.load_settings()) == ["dice"]
+    monkeypatch.setattr(portals, "profile_in_use", lambda: pytest.fail("went on"))
+    for site in ("linkedin", "indeed", "monster", "ziprecruiter"):
+        assert portals.run_sync([site]) == portals.run_login([site]) == 2
+    assert "Not opened: LinkedIn" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("url,code,says", [("https://www.dice.com/dashboard/login?redirectUrl=%2Fmy-jobs", 1, "SIGNED OUT"),
+                                           ("https://www.dice.com/my-jobs", 0, "signed in"), ("https://www.dice.com/", 2, "can't tell")])
+def test_check_tells_whether_dice_is_signed_in(monkeypatch, capsys, url, code, says):
+    import playwright.sync_api
+    from types import SimpleNamespace as NS
+    from contextlib import nullcontext
+    page = NS(url=url, goto=lambda *a, **kw: None)
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", lambda: nullcontext(None))
+    monkeypatch.setattr(portals, "_open_browser", lambda p, headless: NS(new_page=lambda: page, close=lambda: None))
+    monkeypatch.setattr(portals, "_pause", lambda *a: None)
+    monkeypatch.setattr(portals, "profile_in_use", lambda: False)
+    assert portals.run_check() == code and says in capsys.readouterr().out

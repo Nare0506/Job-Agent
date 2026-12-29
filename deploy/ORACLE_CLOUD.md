@@ -114,7 +114,7 @@ If you have a `saved_answers.json` (answers the agent reused on your Mac), copy 
 3. See the server's screen: in Finder, **Go** > **Connect to Server**, type `vnc://127.0.0.1:5901`,
    click **Connect**, and enter the VNC password from step 5. (Forgot it? On the server:
    `cat ~/.vnc/password.txt`.)
-4. In the dashboard, click **Log in to job sites**. A browser with a tab per site appears in the
+4. In the dashboard, click **Log in to Dice**. A browser appears in the
    screen-sharing window. Sign in to each site there, tick "Keep me signed in", then click
    **Done** in the dashboard.
 
@@ -165,7 +165,7 @@ sets how many applications each run tries.
 * **No email arrives.** Check the run's log in `logs/` for "Could not email". Usually the app
   password was mistyped: run `nano .env`, fix `EMAIL_IMAP_PASSWORD=`, save.
 * **The screen-sharing window is black.** That's normal when no browser is open. Click
-  **Log in to job sites** in the dashboard.
+  **Log in to Dice** in the dashboard.
 * **Oracle emails you that the instance is idle and may be reclaimed.** Oracle can reclaim free
   servers that barely use their CPU. If that happens, upgrade the account to **Pay As You Go**
   (Billing > Upgrade). Always Free resources stay free on it; only things beyond the free limits

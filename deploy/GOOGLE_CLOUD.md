@@ -108,8 +108,8 @@ If you have `saved_answers.json`, copy it the same way.
 2. Open the dashboard on your Mac: http://127.0.0.1:8765
 3. In Finder, choose **Go** > **Connect to Server**, type `vnc://127.0.0.1:5901`, click
    **Connect**, and enter the VNC password. (Forgot it? On the server: `cat ~/.vnc/password.txt`.)
-4. In the dashboard, click **Log in to job sites**. A browser appears in the screen-sharing
-   window (give it a minute on this small server). Sign in to each site, tick "Keep me signed
+4. In the dashboard, click **Log in to Dice**. A browser appears in the screen-sharing
+   window (give it a minute on this small server). Sign in, tick "Keep me signed
    in", then click **Done** in the dashboard.
 
 ## 7. Try it
